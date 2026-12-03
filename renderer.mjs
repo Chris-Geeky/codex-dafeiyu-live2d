@@ -131,6 +131,7 @@ export async function installCodexLive2D(config,makeExpressionCycle=createExpres
   let petting = false, petPointer = null, petPointerDown = false, headEnteredAt = null, headLeftAt = null
   let pointerLoss = null, pendingPointerExit = null, lastHeadExit = null, ignoredNativeExits = 0
   const headHoldPaddingCssPx = 6
+  const headPatEntryDelayMs = 120
 
   // Crown and fringe landmarks measured on the shipped model in a 400×434
   // neutral render. Project with the model transform, then require visible alpha.
@@ -189,6 +190,7 @@ export async function installCodexLive2D(config,makeExpressionCycle=createExpres
   function setPetting(value, reason) {
     if(petting===value)return
     if(!value)lastHeadExit=reason
+    else setGaze(0, 0)
     petting=value;headEnteredAt=null;headLeftAt=null
     motionDirector?.pettingChanged(value)
     scheduleStateExpression()
@@ -202,7 +204,7 @@ export async function installCodexLive2D(config,makeExpressionCycle=createExpres
     const now=globalScope.performance.now()
     if(pointerOnHead()) {
       headLeftAt=null
-      if(!petting){headEnteredAt??=now;if(now-headEnteredAt>=180)setPetting(true)}
+      if(!petting){headEnteredAt??=now;if(now-headEnteredAt>=headPatEntryDelayMs)setPetting(true)}
     }else{
       headEnteredAt=null
       if(petting){headLeftAt??=now;if(now-headLeftAt>=220)setPetting(false,pointerLoss??'outside-head')}
@@ -946,7 +948,7 @@ export async function installCodexLive2D(config,makeExpressionCycle=createExpres
       const wasCooling=clock<resumeAt
       clock += Math.max(0, Math.min(100, Number(delta) || 16.67))
       updatePetting()
-      const held=petting||clock<resumeAt
+      const held=petting||headEnteredAt!==null||clock<resumeAt
       if(!held){
         const nextFace=faceCycle.tick(Math.max(0,Math.min(100,Number(delta)||16.67)),{state,enabled:appearance.expression==="auto"&&appearance.autoExpressions,range:appearance.expressionScope})
         if(nextFace!==idleExpression||wasCooling){idleExpression=nextFace;scheduleStateExpression()}
@@ -981,7 +983,7 @@ export async function installCodexLive2D(config,makeExpressionCycle=createExpres
       faceCooling() { return clock<resumeAt },
       applyBlink:blinkBeforeDrawing,
       pettingChanged(value) {if(value){++sequence;returnIdle()}else{resumeAt=clock+2000;nextAt=Math.max(nextAt,resumeAt)}},
-      expressionStatus() { return {...faceCycle.status(),paused:petting||clock<resumeAt} },
+      expressionStatus() { return {...faceCycle.status(),paused:petting||headEnteredAt!==null||clock<resumeAt} },
       pointer() { lastPointerAt = clock },
       status() {
         return {group: current?.group || "Idle", label: current ? labels[current.group] : "待机", source: current?.source || null, step: current?.steps[current.step] || null, loading: current?.loading || false, completed, blinkCount, clockMs: Math.round(clock), nextInMs: Math.max(0, Math.round(nextAt - clock)), history: history.slice(), parameters: Object.fromEntries(["phone", "phone2", "phone5", "jingyu", "pengshui", "chuipaopao", "danbaofan"].filter(id => index.has(id)).map(id => [id, raw.values[index.get(id)]]))}
@@ -1112,6 +1114,10 @@ export async function installCodexLive2D(config,makeExpressionCycle=createExpres
     pendingPointerExit=null;pointerLoss=null
     if(Number.isFinite(event.buttons))petPointerDown=(event.buttons&1)!==0
     if(petPointerDown)clearPetting('button-press')
+    if(!petPointerDown&&(petting||pointerOnHead())){
+      setGaze(0,0)
+      return
+    }
     const rect = root.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return
     const centerX = rect.left + rect.width / 2
@@ -1227,12 +1233,14 @@ export async function installCodexLive2D(config,makeExpressionCycle=createExpres
             scheduleReconcile()
           }
           if (record.type === "attributes" && record.attributeName === STATE_ATTRIBUTE) {
-            const nativeState = root?.getAttribute(STATE_ATTRIBUTE) || "idle"
-            if (nativeState !== lastNativeState) {
-              lastNativeState = nativeState
-              forcedState = null
-              setStateInternal(nativeState)
-            }
+            const nativeState = targetRoot.getAttribute(STATE_ATTRIBUTE) || "idle"
+            if (nativeState === lastNativeState) continue
+            lastNativeState = nativeState
+            // Codex temporarily publishes jumping when the pointer enters the
+            // native sprite. The adapter handles hover with its own head hit area.
+            if (nativeState === "jumping") continue
+            forcedState = null
+            setStateInternal(nativeState)
           }
         }
       })
@@ -1283,7 +1291,7 @@ export async function installCodexLive2D(config,makeExpressionCycle=createExpres
       lastNativeState = root.getAttribute(STATE_ATTRIBUTE) || "idle"
       observeRoot(root)
       if (forcedState === null) {
-        setStateInternal(lastNativeState)
+        setStateInternal(lastNativeState === "jumping" ? "idle" : lastNativeState)
       } else {
         setStateInternal(forcedState)
       }
@@ -1600,8 +1608,9 @@ export async function installCodexLive2D(config,makeExpressionCycle=createExpres
     return {
       active,
       disposed,
-      rendererBuildId: "codex-face-0511",
-      state: forcedState ?? root?.getAttribute?.(STATE_ATTRIBUTE) ?? state,
+      rendererBuildId: "codex-head-pat-0515",
+      state,
+      nativeState: lastNativeState,
       frames,
       rootConnected: Boolean(root?.isConnected),
       windowBounds:{x:globalScope.screenX||0,y:globalScope.screenY||0,width:globalScope.outerWidth||0,height:globalScope.outerHeight||0,dpr:globalScope.devicePixelRatio||1},

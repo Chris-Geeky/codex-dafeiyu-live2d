@@ -31,6 +31,24 @@ try{
   await sleep(1200);
   const moving=await c.evaluate('globalThis.__codexLive2D.status()');
   check('real_model_continuously_renders',moving.frames-state.frames>20&&!moving.lastError,{frames:moving.frames-state.frames});
+  const hoverHead=await c.evaluate(`(()=>{
+    const root=document.querySelector('.codex-avatar-root');
+    const rect=root.getBoundingClientRect();
+    const h=__codexLive2D.status().interaction.headSample;
+    root.setAttribute('data-codex-pet-state','jumping');
+    return {x:rect.x+(h.x+h.width/2)*rect.width,y:rect.y+(h.y+h.height/2)*rect.height};
+  })()`);
+  await c.send('Input.dispatchMouseEvent',{type:'mouseMoved',...hoverHead});
+  await sleep(400);
+  const nativeHover=await c.evaluate('__codexLive2D.status()');
+  check('native_hover_jump_does_not_start_a_selfie',
+    nativeHover.nativeState==='jumping'&&nativeHover.state==='idle'&&
+    nativeHover.motion.history.every(event=>event.group!=='SelfieQuick')&&
+    nativeHover.interaction.petting&&nativeHover.face.owner==='head-pat'&&
+    nativeHover.face.eyes.left===0&&nativeHover.face.eyes.right===0,nativeHover.face);
+  await c.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:10,y:10});
+  await c.evaluate("document.querySelector('.codex-avatar-root').setAttribute('data-codex-pet-state','idle')");
+  await sleep(430);
   await c.evaluate('globalThis.__codexLive2D.playMotion("Hammer")');await sleep(500);
   const hammer=await c.evaluate('globalThis.__codexLive2D.status()');
   check('hammer_preserves_character_scale',hammer.modelScale===moving.modelScale&&hammer.sizeMultiplier===1.06);

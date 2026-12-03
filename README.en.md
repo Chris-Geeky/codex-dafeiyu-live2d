@@ -21,6 +21,7 @@ For everyday use, start Codex through `CodexDafeiyu.exe` or a shortcut to it. If
 - Switch between 30 and 60 FPS targets and adjust the pet size from 60% to 130%.
 - Use **Expressions & outfits…** to preview 20 expressions, outfits, accessories, and effects. Changes in the preview are only saved when you choose **Apply**.
 - Choose a light, dark, or system theme. The interface supports English, Simplified Chinese, and a system language setting.
+- Pause the pointer on the head or fringe for a closed-eye smile. The assistant handles the native hover signal so it can keep the task reaction separate from petting.
 - If the main Codex window jumps during a move or resize, try **Window drag compatibility** or **Hide before dragging**. Moving the pet to the left edge of the screen may also help. This is a workaround for a Windows overlay issue; see the [drag notes (Chinese)](docs/windows-window-drag.md).
 
 ## Troubleshooting and compatibility
