@@ -20,6 +20,15 @@ function Test-PetCondition([string]$Name,[bool]$Pass) {
     $petChecks.Add([pscustomobject]@{name=$Name;pass=$Pass})
     if (-not $Pass) { throw ('Native UI check failed: ' + $Name) }
 }
+function Get-PetClientHit([Windows.Forms.Form]$Window, [int]$X, [int]$Y) {
+    $point = $Window.PointToScreen([Drawing.Point]::new($X, $Y))
+    [PetCaptionTest]::Hit($Window.Handle, $point.X, $point.Y)
+}
+function Invoke-PetCommandKey([Windows.Forms.Form]$Window, [Windows.Forms.Keys]$Key) {
+    $process = $Window.GetType().GetMethod('ProcessCmdKey', [Reflection.BindingFlags]'Instance,NonPublic')
+    $message = [Windows.Forms.Message]::Create($Window.Handle, 0x0100, [IntPtr][int]$Key, [IntPtr]::Zero)
+    $process.Invoke($Window, @($message, $Key))
+}
 $petConsent = [Activator]::CreateInstance($petAssembly.GetType('CoreConsent'),$true)
 try {
     $petAgree = @($petConsent.Controls | Where-Object { $_ -is [Windows.Forms.CheckBox] })[0]
@@ -32,6 +41,9 @@ try {
 } finally { $petConsent.Dispose() }
 $petPanel = [Activator]::CreateInstance($petAssembly.GetType('Dashboard'),$true)
 try {
+    $petLogicalSize = $petPanel.GetType().BaseType.GetProperty('LogicalWindowSize', [Reflection.BindingFlags]'Instance,NonPublic')
+    $petDefaultSize = [Drawing.Size]::new(680, 738)
+    Test-PetCondition 'dashboard_defaults_to_680_by_738_dip' ($petLogicalSize.GetValue($petPanel).Equals($petDefaultSize))
     $petUpdate = $petPanel.GetType().GetMethod('UpdateState',[Reflection.BindingFlags]'Instance,NonPublic')
     $petEnable = $petPanel.Controls.Find('EnablePet',$true)[0]
     $petRestore = $petPanel.Controls.Find('RestorePet',$true)[0]
@@ -75,50 +87,148 @@ try {
     $petMore=$petPanel.Controls.Find('DashboardMore',$true)[0]
     $petBody=$petPanel.Controls.Find('DashboardContent',$true)[0]
     $petMinimize=$petPanel.Controls.Find('CaptionMinimize',$true)[0]
+    $petMaximize = $petPanel.Controls.Find('CaptionMaximize', $true)[0]
     $petClose=$petPanel.Controls.Find('CaptionClose',$true)[0]
+    $petPanel.Opacity = 0
+    $petPanel.ShowInTaskbar = $false
+    $petPreview = $petAssembly.GetType('Program').GetField('IsPreview', [Reflection.BindingFlags]'Static,NonPublic')
+    $petPreview.SetValue($null, $true)
+    try { $petPanel.Show() } finally { $petPreview.SetValue($null, $false) }
+    [Windows.Forms.Application]::DoEvents()
     $petHandle=$petPanel.Handle
+    $petNormalBounds = $petPanel.Bounds
+    $petScale = $petPanel.DeviceDpi / 96.0
+    $petStyle = [PetCaptionTest]::GetWindowLong($petHandle, -16)
     $smallHandle=[PetCaptionTest]::SendMessage($petHandle,0x7f,[IntPtr]0,[IntPtr]0)
     $bigHandle=[PetCaptionTest]::SendMessage($petHandle,0x7f,[IntPtr]1,[IntPtr]0)
     $smallFallback=[PetCaptionTest]::SendMessage($petHandle,0x7f,[IntPtr]2,[IntPtr]0)
     Test-PetCondition 'the_custom_caption_supplies_both_icons_to_the_taskbar' ($smallHandle -ne [IntPtr]::Zero -and $bigHandle -ne [IntPtr]::Zero -and $smallFallback -eq $smallHandle)
     Test-PetCondition 'the_menu_and_window_buttons_live_in_one_tall_title_bar' (
-        (([PetCaptionTest]::GetWindowLong($petHandle,-16) -band 0x00C00000) -eq 0) -and
+        ($petStyle -band 0x00C00000) -eq 0 -and
         $petMore.Parent -eq $petPanel -and $petMore.Bottom -lt $petBody.Top -and
-        $petMinimize.Height -eq $petBody.Top -and $petClose.Right -eq $petPanel.ClientSize.Width -and
-        $petBody.Top -eq [Math]::Round(48*$petPanel.DeviceDpi/96)
+        $petMore.Right -lt $petMinimize.Left -and $petMinimize.Right -le $petMaximize.Left -and
+        $petMaximize.Right -le $petClose.Left -and $petBody.Top -eq [Math]::Round(48 * $petScale)
     )
-    $petDragPoint=$petPanel.PointToScreen([Drawing.Point]::new([int]($petPanel.ClientSize.Width*0.68),[int]($petBody.Top/2)))
-    $petMenuPoint=$petPanel.PointToScreen([Drawing.Point]::new(($petMore.Left+5),($petMore.Top+5)))
-    $petBodyPoint=$petPanel.PointToScreen([Drawing.Point]::new(10,($petBody.Top+5)))
+    Test-PetCondition 'normal_window_close_button_is_inset_by_the_resize_border' (
+        $petPanel.ClientSize.Width - $petClose.Right -eq [Math]::Round(6 * $petScale)
+    )
+    $petCenterX = [int]($petPanel.ClientSize.Width / 2)
+    $petCenterY = [int]($petPanel.ClientSize.Height / 2)
+    $petCaptionY = [int]($petBody.Top / 2)
+    $petDragX = [int](($petMore.Right + $petMinimize.Left) / 2)
     Test-PetCondition 'windows_hit_test_drags_only_the_title_bar_background' (
-        [PetCaptionTest]::Hit($petHandle,$petDragPoint.X,$petDragPoint.Y) -eq 2 -and
-        [PetCaptionTest]::Hit($petHandle,$petMenuPoint.X,$petMenuPoint.Y) -eq 1 -and
-        [PetCaptionTest]::Hit($petHandle,$petBodyPoint.X,$petBodyPoint.Y) -eq 1
+        (Get-PetClientHit $petPanel $petDragX $petCaptionY) -eq 2 -and
+        (Get-PetClientHit $petPanel $petCenterX $petCenterY) -eq 1
     )
+    foreach ($petCaptionControl in @($petMore, $petMinimize, $petMaximize, $petClose)) {
+        $petControlX = [int](($petCaptionControl.Left + $petCaptionControl.Right) / 2)
+        $petControlY = [int](($petCaptionControl.Top + $petCaptionControl.Bottom) / 2)
+        Test-PetCondition ('caption_control_is_clickable_' + $petCaptionControl.Name) (
+            $petCaptionControl.Parent -eq $petPanel -and $petCaptionControl.Top -ge 0 -and
+            $petCaptionControl.Bottom -le $petBody.Top -and
+            (Get-PetClientHit $petPanel $petControlX $petControlY) -eq 1
+        )
+    }
+    Test-PetCondition 'normal_window_supports_native_resize' (($petStyle -band 0x00040000) -ne 0)
+    $petRight = $petPanel.ClientSize.Width - 2
+    $petBottom = $petPanel.ClientSize.Height - 2
+    $petResizeHits = @(
+        @{Direction='left'; X=1; Y=$petCenterY; Expected=10}
+        @{Direction='right'; X=$petRight; Y=$petCenterY; Expected=11}
+        @{Direction='top'; X=$petCenterX; Y=1; Expected=12}
+        @{Direction='top_left'; X=1; Y=1; Expected=13}
+        @{Direction='top_right'; X=$petRight; Y=1; Expected=14}
+        @{Direction='bottom'; X=$petCenterX; Y=$petBottom; Expected=15}
+        @{Direction='bottom_left'; X=1; Y=$petBottom; Expected=16}
+        @{Direction='bottom_right'; X=$petRight; Y=$petBottom; Expected=17}
+    )
+    foreach ($petHit in $petResizeHits) {
+        Test-PetCondition ('normal_window_resizes_at_' + $petHit.Direction) (
+            (Get-PetClientHit $petPanel $petHit.X $petHit.Y) -eq $petHit.Expected
+        )
+    }
     $script:petPositionWrites=0
     $petPanel.GetType().GetField('PositionSettled',[Reflection.BindingFlags]'Instance,NonPublic').SetValue($petPanel,[Action]{$script:petPositionWrites++})
     [PetCaptionTest]::SendMessage($petHandle,0x0232,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
     Test-PetCondition 'drag_completion_requests_one_position_save' ($script:petPositionWrites -eq 1)
     $petConstrain=$petAssembly.GetType('Program').GetMethod('ConstrainPanelPosition',[Reflection.BindingFlags]'Static,NonPublic')
     $petWork=[Drawing.Rectangle]::new(-1200,0,1200,800)
-    $petSize=[Drawing.Size]::new(680,730)
     $petInside=[Drawing.Point]::new(-1000,50)
     $petOutside=[Drawing.Point]::new(2100,-400)
-    $petClamped=$petConstrain.Invoke($null,@($petOutside,$petSize,$petWork))
+    $petClamped=$petConstrain.Invoke($null,@($petOutside,$petDefaultSize,$petWork))
     Test-PetCondition 'saved_position_is_kept_on_its_display_or_clamped_when_it_is_missing' (
-        $petConstrain.Invoke($null,@($petInside,$petSize,$petWork)).Equals($petInside) -and $petClamped.X -eq -680 -and $petClamped.Y -eq 0
+        $petConstrain.Invoke($null,@($petInside,$petDefaultSize,$petWork)).Equals($petInside) -and $petClamped.X -eq -680 -and $petClamped.Y -eq 0
     )
-    $petWindowClick=$petMinimize.GetType().GetMethod('OnClick',[Reflection.BindingFlags]'Instance,NonPublic')
-    $petWindowClick.Invoke($petMinimize,@([EventArgs]::Empty))|Out-Null
+
+    $petMaximize.PerformClick()
+    [Windows.Forms.Application]::DoEvents()
+    Test-PetCondition 'title_bar_maximize_uses_the_windows_window_state' ($petPanel.WindowState -eq 'Maximized')
+    Test-PetCondition 'maximized_dashboard_removes_the_resize_border' (
+        $petClose.Right -eq $petPanel.ClientSize.Width -and
+        (Get-PetClientHit $petPanel 1 ([int]($petPanel.ClientSize.Height / 2))) -eq 1
+    )
+    $petMaximize.PerformClick()
+    [Windows.Forms.Application]::DoEvents()
+    Test-PetCondition 'title_bar_restore_recovers_the_normal_window_bounds' (
+        $petPanel.WindowState -eq 'Normal' -and $petPanel.Bounds.Equals($petNormalBounds)
+    )
+
+    $petFullScreen = $petPanel.GetType().GetProperty('FullScreen', [Reflection.BindingFlags]'Instance,NonPublic')
+    $petMonitorBounds = [Windows.Forms.Screen]::FromControl($petPanel).Bounds
+    $petF11Handled = Invoke-PetCommandKey $petPanel F11
+    [Windows.Forms.Application]::DoEvents()
+    Test-PetCondition 'f11_enters_borderless_full_screen_on_the_current_monitor' (
+        $petF11Handled -and $petFullScreen.GetValue($petPanel) -and
+        $petPanel.Bounds.Equals($petMonitorBounds) -and
+        $petPanel.RectangleToScreen($petPanel.ClientRectangle).Equals($petMonitorBounds) -and
+        (Get-PetClientHit $petPanel 1 ([int]($petPanel.ClientSize.Height / 2))) -eq 1
+    )
+    $petEscapeHandled = Invoke-PetCommandKey $petPanel Escape
+    [Windows.Forms.Application]::DoEvents()
+    Test-PetCondition 'escape_leaves_full_screen_and_restores_the_window' (
+        $petEscapeHandled -and -not $petFullScreen.GetValue($petPanel) -and
+        $petPanel.WindowState -eq 'Normal' -and $petPanel.Bounds.Equals($petNormalBounds)
+    )
+
+    $petLooks = $petPanel.Controls.Find('DashboardLooks', $true)[0]
+    $petSettings = $petPanel.Controls.Find('DashboardSettings', $true)[0]
+    $petFooter = $petPanel.Controls.Find('HideToTray', $true)[0]
+    $petPanel.ClientSize = [Drawing.Size]::new([int][Math]::Round(720 * $petScale), $petPanel.ClientSize.Height)
+    [Windows.Forms.Application]::DoEvents()
+    Test-PetCondition 'wide_dashboard_lays_out_the_cards_side_by_side' (
+        $petLooks.Top -eq $petSettings.Top -and $petLooks.Right -le $petSettings.Left
+    )
+    $petPanel.Size = $petPanel.MinimumSize
+    [Windows.Forms.Application]::DoEvents()
+    Test-PetCondition 'narrow_dashboard_stacks_the_cards' (
+        $petLooks.Left -eq $petSettings.Left -and $petLooks.Bottom -le $petSettings.Top
+    )
+    $petBody.AutoScrollPosition = [Drawing.Point]::Empty
+    $petFooterBounds = $petBody.RectangleToClient($petFooter.RectangleToScreen($petFooter.ClientRectangle))
+    Test-PetCondition 'narrow_dashboard_has_vertical_scroll_for_content_below_the_viewport' (
+        $petBody.AutoScroll -and $petBody.VerticalScroll.Visible -and -not $petBody.HorizontalScroll.Visible -and
+        $petFooterBounds.Top -ge $petBody.ClientSize.Height
+    )
+    $petBody.AutoScrollPosition = [Drawing.Point]::new(0, $petBody.DisplayRectangle.Height)
+    $petFooterBounds = $petBody.RectangleToClient($petFooter.RectangleToScreen($petFooter.ClientRectangle))
+    Test-PetCondition 'scrolling_brings_the_dashboard_footer_into_view' (
+        $petBody.AutoScrollPosition.Y -lt 0 -and $petFooterBounds.Top -ge 0 -and
+        $petFooterBounds.Bottom -le $petBody.ClientSize.Height
+    )
+    $petBody.AutoScrollPosition = [Drawing.Point]::Empty
+    $petPanel.Bounds = $petNormalBounds
+
+    $petMinimize.PerformClick()
     Test-PetCondition 'title_bar_minimize_uses_the_windows_window_state' ($petPanel.WindowState -eq 'Minimized')
     $petPanel.WindowState='Normal'
     $script:petChromeCloses=0
     $petPanel.GetType().GetField('CloseBehavior',[Reflection.BindingFlags]'Instance,NonPublic').SetValue($petPanel,'tray')
     $petPanel.GetType().GetField('CloseActionRequested',[Reflection.BindingFlags]'Instance,NonPublic').SetValue($petPanel,
         [Action[string,bool]]{param($action,$remember);if($action -eq 'tray' -and -not $remember){$script:petChromeCloses++}})
-    $petWindowClick.Invoke($petClose,@([EventArgs]::Empty))|Out-Null
+    $petClose.PerformClick()
     [PetCaptionTest]::SendMessage($petHandle,0x112,[IntPtr]0xf060,[IntPtr]::Zero)|Out-Null
     Test-PetCondition 'title_bar_close_and_system_close_honor_the_saved_preference' ($script:petChromeCloses -eq 2 -and -not $petPanel.IsDisposed)
+    $petPanel.Hide()
     $script:petSelectedSize=0
     $petPanel.GetType().GetField('PetSizeRequested',[Reflection.BindingFlags]'Instance,NonPublic').SetValue($petPanel,[Action[int]]{param($size);$script:petSelectedSize=$size})
     $petSlider.AccessibilityObject.Value='87%'

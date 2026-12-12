@@ -86,24 +86,43 @@ internal sealed class SoftButton : Button {
     }
 }
 
+internal enum CaptionAction { Minimize, Maximize, Close }
+
 internal sealed class CaptionButton : Button {
-    private readonly bool closes;
+    private readonly CaptionAction action;
     private bool hover;
-    internal CaptionButton(bool close,int x,int height) {
-        closes=close;Name=close?"CaptionClose":"CaptionMinimize";Text=close?"关闭":"最小化";AccessibleName=Text;AccessibleRole=AccessibleRole.PushButton;
+    private bool restore;
+    internal CaptionButton(CaptionAction action,int x,int height) {
+        this.action=action;
+        Name="Caption"+action;Text=action==CaptionAction.Close?"关闭":action==CaptionAction.Maximize?"最大化":"最小化";
+        AccessibleName=Text;AccessibleRole=AccessibleRole.PushButton;
         Bounds=new Rectangle(x,0,44,height);FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;
         SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
+    }
+    internal void SetRestore(bool value) {
+        string label=Locale.T(value?"还原窗口":"最大化");
+        if(restore==value&&Text==label)return;
+        restore=value;
+        Text=label;AccessibleName=label;Invalidate();
     }
     protected override void OnMouseEnter(EventArgs e) {hover=true;Invalidate();base.OnMouseEnter(e);}
     protected override void OnMouseLeave(EventArgs e) {hover=false;Invalidate();base.OnMouseLeave(e);}
     protected override void OnPaint(PaintEventArgs e) {
+        bool closes=action==CaptionAction.Close;
         Color background=hover?(closes?Color.FromArgb(196,43,53):Palette.Dark?Color.FromArgb(43,56,75):Color.FromArgb(209,222,240)):Palette.Chrome;
         Color ink=hover&&closes?Color.White:Palette.Ink;
         var g=e.Graphics;g.Clear(background);g.SmoothingMode=SmoothingMode.AntiAlias;
         float dpi=g.DpiX/96f,x=Width/2f,y=Height/2f,half=5*dpi;
         using(var pen=new Pen(ink,1.1f*dpi)){
             if(closes){g.DrawLine(pen,x-half,y-half,x+half,y+half);g.DrawLine(pen,x+half,y-half,x-half,y+half);}
-            else g.DrawLine(pen,x-half,y,x+half,y);
+            else if(action==CaptionAction.Maximize){
+                if(restore){
+                    float step=3*dpi;
+                    g.DrawLines(pen,new[]{new PointF(x-half+step,y-half),new PointF(x+half,y-half),
+                        new PointF(x+half,y+half-step),new PointF(x+half-step,y+half-step)});
+                    g.DrawRectangle(pen,x-half,y-half+step,half*2-step,half*2-step);
+                }else g.DrawRectangle(pen,x-half,y-half,half*2,half*2);
+            }else g.DrawLine(pen,x-half,y,x+half,y);
         }
         if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(ClientRectangle,-5,-5),ink,background);
     }
@@ -258,6 +277,7 @@ internal class AppForm : Form {
     }
     private readonly System.Collections.Generic.List<DesignControl> design=new System.Collections.Generic.List<DesignControl>();
     private Size designSize;
+    private int layoutDpi=96;
     private string sourceWindowTitle;
     private bool ready,scaling;
     private Icon largeWindowIcon,smallWindowIcon;
@@ -265,11 +285,23 @@ internal class AppForm : Form {
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
     protected virtual bool UsesCustomCaption {get{return false;}}
     protected virtual Panel ScrollingContent {get{return null;}}
+    protected virtual bool ResizableClient {get{return false;}}
+    protected virtual Size MinimumDesignSize {get{return Size.Empty;}}
+    private Size? initialWindowSize;
+    internal void UseInitialWindowSize(Size? value) {initialWindowSize=value;}
+    protected int Px(int value) {return (int)Math.Round(value*layoutDpi/96f);}
+    internal Size LogicalWindowSize {
+        get{
+            Size size=UsesCustomCaption?Size:ClientSize;
+            return new Size((int)Math.Round(size.Width*96f/layoutDpi),(int)Math.Round(size.Height*96f/layoutDpi));
+        }
+    }
+    protected virtual void ReflowClient() {}
     internal virtual void RefreshTheme() { Palette.Apply(this);if(IsHandleCreated) { int dark=Palette.Dark?1:0;try { DwmSetWindowAttribute(Handle,20,ref dark,4); } catch {} } }
     protected override bool ShowWithoutActivation { get { return Program.IsPreview; } }
     protected void FinishLayout() {
-        AutoScaleMode=AutoScaleMode.None;designSize=ClientSize;sourceWindowTitle=Text;SaveControls(this);ready=true;ResumeLayout(true);
-        RefreshLanguage();RefreshTheme();if(IsHandleCreated)ApplyDpi(DeviceDpi);
+        AutoScaleMode=AutoScaleMode.None;designSize=UsesCustomCaption?Size:ClientSize;sourceWindowTitle=Text;SaveControls(this);ready=true;ResumeLayout(true);
+        RefreshLanguage();RefreshTheme();if(IsHandleCreated)ApplyDpi(DeviceDpi,null);
     }
     private void SaveControls(Control parent) {
         foreach(Control control in parent.Controls) {
@@ -284,6 +316,7 @@ internal class AppForm : Form {
             if(!String.IsNullOrEmpty(item.SourceText))item.Control.Text=Locale.T(item.SourceText);
             if(!String.IsNullOrEmpty(item.SourceAccessibleName))item.Control.AccessibleName=Locale.T(item.SourceAccessibleName);
         }
+        if(ready&&IsHandleCreated&&ResizableClient)ReflowClient();
         Invalidate(true);
     }
     protected override void WndProc(ref Message message) {
@@ -295,12 +328,17 @@ internal class AppForm : Form {
         }
         base.WndProc(ref message);
     }
-    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e);if(ready)ApplyDpi(DeviceDpi);RefreshTheme(); }
-    protected override void OnDpiChanged(DpiChangedEventArgs e) {
-        e.Cancel=true;base.OnDpiChanged(e);if(ready) { ApplyDpi(e.DeviceDpiNew);Location=e.SuggestedRectangle.Location; }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e);if(ready)ApplyDpi(DeviceDpi,null);RefreshTheme(); }
+    protected override void OnClientSizeChanged(EventArgs e) {
+        base.OnClientSizeChanged(e);
+        if(ready&&!scaling&&ResizableClient)ReflowClient();
     }
-    private void ApplyDpi(int dpi) {
+    protected override void OnDpiChanged(DpiChangedEventArgs e) {
+        e.Cancel=true;base.OnDpiChanged(e);if(ready)ApplyDpi(e.DeviceDpiNew,e.SuggestedRectangle);
+    }
+    private void ApplyDpi(int dpi,Rectangle? suggested) {
         if(scaling||!ready)return;scaling=true;SuspendLayout();
+        layoutDpi=dpi;
         var scrolling=ScrollingContent;
         if(scrolling!=null)scrolling.SuspendLayout();
         try {
@@ -313,15 +351,32 @@ internal class AppForm : Form {
             }else{
                 scrolling.AutoScrollPosition=Point.Empty;scrolling.AutoScroll=false;scrolling.AutoScrollMinSize=Size.Empty;
             }
-            var targetSize=new Size((int)Math.Round(designSize.Width*factor),height);
-            if(UsesCustomCaption)Size=targetSize;else ClientSize=targetSize;
+            if(ResizableClient){
+                Rectangle work=Screen.FromRectangle(suggested??Bounds).WorkingArea;
+                Size nonClient=UsesCustomCaption?Size.Empty:
+                    new Size(Math.Max(0,Width-ClientSize.Width),Math.Max(0,Height-ClientSize.Height));
+                MinimumSize=new Size(Math.Min(work.Width,Px(MinimumDesignSize.Width)+nonClient.Width),
+                    Math.Min(work.Height,Px(MinimumDesignSize.Height)+nonClient.Height));
+                if(suggested.HasValue){
+                    if(WindowState==FormWindowState.Normal)Bounds=suggested.Value;
+                }else{
+                    Size start=initialWindowSize??designSize;
+                    ClientSize=new Size(Math.Min(Px(start.Width),work.Width-nonClient.Width),
+                        Math.Min(Px(start.Height),work.Height-nonClient.Height));
+                }
+                if(scrolling==null){AutoScroll=false;AutoScrollMinSize=Size.Empty;}
+            }else{
+                ClientSize=new Size(Px(designSize.Width),height);
+                if(suggested.HasValue)Location=suggested.Value.Location;
+            }
             foreach(var item in design) {
                 var bounds=item.Bounds;
                 item.Control.SetBounds((int)Math.Round(bounds.X*factor),(int)Math.Round(bounds.Y*factor),(int)Math.Round(bounds.Width*factor),(int)Math.Round(bounds.Height*factor));
                 item.Control.Font=UsesCustomCaption?new Font(item.Family,item.Points,item.Style,GraphicsUnit.Point):
                     new Font(item.Family,item.Points*dpi/72f,item.Style,GraphicsUnit.Pixel);
             }
-            if(scrolling!=null){
+            if(ResizableClient)ReflowClient();
+            else if(scrolling!=null){
                 int fullHeight=scrolling.Height;
                 scrolling.Height=Math.Max(0,height-scrolling.Top);
                 scrolling.AutoScroll=scrolling.Height<fullHeight;
@@ -339,8 +394,12 @@ internal class AppForm : Form {
 
 internal sealed class Dashboard : AppForm {
     private const int CaptionHeight=48;
-    private readonly Panel content;
-    private readonly CaptionButton minimize,closeWindow;
+    private const int ResizeBorder=6;
+    private readonly Panel content,body;
+    private readonly CaptionButton minimize,maximize,closeWindow;
+    private readonly CardPanel statusCard,looksCard,settingsCard,bindingCard;
+    private readonly Label brandTitle,brandSubtitle,sizeMaximum;
+    private readonly SoftButton exitButton,hideButton;
     private readonly Font captionTitle=Palette.Font(9.5f,true),captionVersion=Palette.Font(8.5f);
     internal Action EnableRequested,RestoreRequested,FollowRequested,HideRequested,ExitRequested,LogsRequested,AboutRequested,AppearanceRequested;
     internal Action PositionSettled;
@@ -362,29 +421,37 @@ internal sealed class Dashboard : AppForm {
     private readonly SoftButton avoidPress,avoidHover;
     private readonly PictureBox logo;
     private bool closeChoiceOpen,updatingPreferences;
+    private bool fullScreen,restoreTopMost;
+    private Rectangle restoreWindowBounds;
+    private FormWindowState restoreWindowState;
+    internal bool FullScreen {get{return fullScreen;}}
     internal bool AllowClose;
     protected override bool UsesCustomCaption {get{return true;}}
+    protected override bool ResizableClient {get{return true;}}
+    protected override Size MinimumDesignSize {get{return new Size(440,320);}}
     protected override Panel ScrollingContent {get{return content;}}
     internal Dashboard() {
         SuspendLayout();AutoScaleMode=AutoScaleMode.None;Font=Palette.Font(10);BackColor=Palette.Background;ForeColor=Palette.Ink;DoubleBuffered=true;
-        FormBorderStyle=FormBorderStyle.None;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
+        FormBorderStyle=FormBorderStyle.None;MaximizeBox=true;StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(680,738);Text="大肥鱼助手";Icon=Program.AppIcon;ShowIcon=false;
         more=new SoftButton("更多选项  ▾",232,8,126,32);more.Name="DashboardMore";more.InCaption=true;more.AccessibleName="更多选项";more.AccessibleRole=AccessibleRole.ButtonDropDown;
         more.Click+=delegate{ShowOptionsMenu();};Controls.Add(more);
-        minimize=new CaptionButton(false,592,CaptionHeight);minimize.Click+=delegate{WindowState=FormWindowState.Minimized;};Controls.Add(minimize);
-        closeWindow=new CaptionButton(true,636,CaptionHeight);closeWindow.Click+=delegate{Close();};Controls.Add(closeWindow);
+        minimize=new CaptionButton(CaptionAction.Minimize,548,CaptionHeight);minimize.Click+=delegate{WindowState=FormWindowState.Minimized;};Controls.Add(minimize);
+        maximize=new CaptionButton(CaptionAction.Maximize,592,CaptionHeight);maximize.Click+=delegate{ToggleMaximize();};Controls.Add(maximize);
+        closeWindow=new CaptionButton(CaptionAction.Close,636,CaptionHeight);closeWindow.Click+=delegate{Close();};Controls.Add(closeWindow);
         content=new Panel {Name="DashboardContent",Bounds=new Rectangle(0,CaptionHeight,680,690)};Controls.Add(content);
-        logo=new PictureBox {Image=Program.LoadLogo(),Bounds=new Rectangle(28,13,56,56),SizeMode=PictureBoxSizeMode.Zoom};content.Controls.Add(logo);
-        Palette.Label(content,"大肥鱼",98,13,330,36,21,true);
-        var subtitle=Palette.Label(content,"Codex 宠物助手",100,52,340,25,9.5f);subtitle.ForeColor=Palette.Muted;
-        var status=new CardPanel {Bounds=new Rectangle(28,86,624,184)};content.Controls.Add(status);
+        body=new Panel {Name="DashboardBody",Bounds=new Rectangle(0,0,680,690)};content.Controls.Add(body);
+        logo=new PictureBox {Image=Program.LoadLogo(),Bounds=new Rectangle(28,13,56,56),SizeMode=PictureBoxSizeMode.Zoom};body.Controls.Add(logo);
+        brandTitle=Palette.Label(body,"大肥鱼",98,13,330,36,21,true);
+        brandSubtitle=Palette.Label(body,"Codex 宠物助手",100,52,340,25,9.5f);brandSubtitle.ForeColor=Palette.Muted;
+        var status=statusCard=new CardPanel {Name="DashboardStatus",Bounds=new Rectangle(28,86,624,184)};body.Controls.Add(status);
         dot=new StatusDot {Bounds=new Rectangle(20,26,10,10)};status.Controls.Add(dot);
         title=Palette.Label(status,"准备连接",42,18,560,30,14.5f,true);
         description=Palette.Label(status,"正在准备大肥鱼的运行环境。",20,58,584,40,9.5f);description.ForeColor=Palette.Muted;
         metadata=Palette.Label(status,"本机连接 · 自动跟随当前宠物",20,102,584,22,8.5f);metadata.ForeColor=Palette.Muted;
         enable=new SoftButton("启用大肥鱼",20,136,286,32,true);enable.Name="EnablePet";enable.Click+=delegate {if(EnableRequested!=null)EnableRequested();};status.Controls.Add(enable);
         restore=new SoftButton("恢复原宠物",318,136,286,32);restore.Name="RestorePet";restore.Click+=delegate {if(RestoreRequested!=null)RestoreRequested();};status.Controls.Add(restore);
-        var looks=new CardPanel {Bounds=new Rectangle(28,286,300,264)};content.Controls.Add(looks);
+        var looks=looksCard=new CardPanel {Name="DashboardLooks",Bounds=new Rectangle(28,286,300,264)};body.Controls.Add(looks);
         Palette.Label(looks,"外观与表情",20,18,260,28,11,true);
         var themeLabel=Palette.Label(looks,"界面主题",20,56,260,23,9);themeLabel.ForeColor=Palette.Muted;
         themeSystem=new SoftButton("跟随系统",20,83,84,32);themeSystem.Name="ThemeSystem";themeSystem.Click+=delegate {if(ThemeRequested!=null)ThemeRequested("system");};looks.Controls.Add(themeSystem);
@@ -397,9 +464,9 @@ internal sealed class Dashboard : AppForm {
         resetSize=new SoftButton("恢复默认",207,122,73,29);resetSize.Name="ResetPetSize";resetSize.AccessibleName="恢复宠物大小到 100%";
         resetSize.Click+=delegate {sizeSlider.RestoreDefault();};looks.Controls.Add(resetSize);
         Palette.Label(looks,"60%",20,183,60,17,8).ForeColor=Palette.Muted;
-        var maximum=Palette.Label(looks,"130%",220,183,60,17,8);maximum.TextAlign=ContentAlignment.TopRight;maximum.ForeColor=Palette.Muted;
+        sizeMaximum=Palette.Label(looks,"130%",220,183,60,17,8);sizeMaximum.TextAlign=ContentAlignment.TopRight;sizeMaximum.ForeColor=Palette.Muted;
         appearance=new SoftButton("表情 / 装扮…",20,212,260,36,true);appearance.Name="OpenAppearance";appearance.Click+=delegate {if(AppearanceRequested!=null)AppearanceRequested();};looks.Controls.Add(appearance);
-        var settings=new CardPanel {Bounds=new Rectangle(344,286,308,264)};content.Controls.Add(settings);
+        var settings=settingsCard=new CardPanel {Name="DashboardSettings",Bounds=new Rectangle(344,286,308,264)};body.Controls.Add(settings);
         Palette.Label(settings,"播放与窗口",20,18,268,28,11,true);Palette.Label(settings,"动画帧率",20,61,108,24,9.5f);
         fps30=new SoftButton("30 FPS",138,54,70,32);fps30.Name="Fps30";fps30.Click+=delegate {if(FpsRequested!=null)FpsRequested(30);};settings.Controls.Add(fps30);
         fps60=new SoftButton("60 FPS",218,54,70,32);fps60.Name="Fps60";fps60.Click+=delegate {if(FpsRequested!=null)FpsRequested(60);};settings.Controls.Add(fps60);
@@ -408,11 +475,11 @@ internal sealed class Dashboard : AppForm {
         avoidPress=new SoftButton("按下时（推荐）",20,178,160,32);avoidPress.Name="AvoidPress";avoidPress.Click+=delegate{if(!updatingPreferences&&!avoidPress.Primary&&AvoidanceTriggerRequested!=null)AvoidanceTriggerRequested("press");};settings.Controls.Add(avoidPress);
         avoidHover=new SoftButton("移入时",188,178,100,32);avoidHover.Name="AvoidHover";avoidHover.Click+=delegate{if(!updatingPreferences&&!avoidHover.Primary&&AvoidanceTriggerRequested!=null)AvoidanceTriggerRequested("hover");};settings.Controls.Add(avoidHover);
         dragHint=Palette.Label(settings,"拖动时收起宠物，松手后恢复。",20,222,268,32,8.5f);dragHint.ForeColor=Palette.Muted;
-        var binding=new CardPanel {Bounds=new Rectangle(28,566,624,48)};content.Controls.Add(binding);
+        var binding=bindingCard=new CardPanel {Name="DashboardBinding",Bounds=new Rectangle(28,566,624,48)};body.Controls.Add(binding);
         Palette.Label(binding,"当前宠物",20,14,180,24,9.5f);
         follow=new SoftButton("恢复自动跟随",376,9,228,30);follow.Name="FollowPet";follow.Click+=delegate {if(FollowRequested!=null)FollowRequested();};binding.Controls.Add(follow);
-        var exit=new SoftButton("退出助手",352,638,124,36);exit.Name="ExitAssistant";exit.Click+=delegate {if(ExitRequested!=null)ExitRequested();};content.Controls.Add(exit);
-        var hide=new SoftButton("收起到托盘",488,638,164,36,true);hide.Name="HideToTray";hide.Click+=delegate {if(HideRequested!=null)HideRequested();};content.Controls.Add(hide);
+        exitButton=new SoftButton("退出助手",352,638,124,36);exitButton.Name="ExitAssistant";exitButton.Click+=delegate {if(ExitRequested!=null)ExitRequested();};body.Controls.Add(exitButton);
+        hideButton=new SoftButton("收起到托盘",488,638,164,36,true);hideButton.Name="HideToTray";hideButton.Click+=delegate {if(HideRequested!=null)HideRequested();};body.Controls.Add(hideButton);
         FormClosing+=delegate(object sender,FormClosingEventArgs e) {
             if(AllowClose)return;
             e.Cancel=true;if(closeChoiceOpen)return;
@@ -436,23 +503,180 @@ internal sealed class Dashboard : AppForm {
     protected override CreateParams CreateParams {
         get{
             var parameters=base.CreateParams;
-            parameters.Style|=0x000A0000; // WS_SYSMENU | WS_MINIMIZEBOX, no native caption
+            parameters.Style|=0x000F0000; // WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
             return parameters;
         }
     }
 
+    protected override Size SizeFromClientSize(Size clientSize) {
+        // WM_NCCALCSIZE puts the entire frame inside this custom client area.
+        return clientSize;
+    }
+
+    protected override void SetClientSizeCore(int width,int height) {
+        // WinForms otherwise adds a sizing frame again when restoring.
+        Size=new Size(width,height);
+    }
+
     protected override bool ProcessCmdKey(ref Message message,Keys keyData) {
+        if(keyData==Keys.F11||(fullScreen&&keyData==Keys.Escape)){ToggleFullScreen();return true;}
         if(keyData==(Keys.Alt|Keys.F4)){Close();return true;}
         return base.ProcessCmdKey(ref message,keyData);
     }
 
+    private void ToggleMaximize() {
+        if(fullScreen){ToggleFullScreen();return;}
+        if(WindowState==FormWindowState.Maximized)RestoreNormalWindow();
+        else{
+            MaximizedBounds=Screen.FromControl(this).WorkingArea;
+            WindowState=FormWindowState.Maximized;
+        }
+    }
+
+    internal void RestoreNormalWindow() {
+        if(WindowState==FormWindowState.Normal)return;
+        Rectangle previous=RestoreBounds;
+        WindowState=FormWindowState.Normal;
+        if(previous.Width>0&&previous.Height>0)Bounds=previous;
+    }
+
+    private void ToggleFullScreen() {
+        if(fullScreen){
+            fullScreen=false;
+            TopMost=restoreTopMost;
+            Bounds=restoreWindowBounds;
+            WindowState=restoreWindowState;
+        }else{
+            var screen=Screen.FromControl(this);
+            restoreWindowState=WindowState;
+            restoreWindowBounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
+            restoreTopMost=TopMost;
+            fullScreen=true;
+            WindowState=FormWindowState.Normal;
+            Bounds=screen.Bounds;
+            TopMost=true;
+        }
+        ReflowClient();
+    }
+
+    protected override void OnMove(EventArgs e) {
+        base.OnMove(e);
+        if(IsHandleCreated&&!fullScreen&&WindowState==FormWindowState.Normal){
+            Rectangle work=Screen.FromControl(this).WorkingArea;
+            if(MaximizedBounds!=work)MaximizedBounds=work;
+        }
+    }
+
+    private bool HasResizeBorder {get{return !fullScreen&&WindowState==FormWindowState.Normal;}}
+
+    private int ResizeHit(Point point) {
+        if(!HasResizeBorder)return 1;
+        int border=Px(ResizeBorder);
+        bool left=point.X<border,right=point.X>=ClientSize.Width-border;
+        bool top=point.Y<border,bottom=point.Y>=ClientSize.Height-border;
+        if(left)return top?13:bottom?16:10;
+        if(right)return top?14:bottom?17:11;
+        if(top)return 12;
+        if(bottom)return 15;
+        return 1;
+    }
+
+    protected override void ReflowClient() {
+        if(body==null||ClientSize.Width<Px(350)||ClientSize.Height<Px(160))return;
+        int edge=HasResizeBorder?Px(ResizeBorder):0,caption=Px(CaptionHeight);
+        int captionWidth=Px(44);
+        closeWindow.SetBounds(ClientSize.Width-edge-captionWidth,edge,captionWidth,caption-edge);
+        maximize.SetBounds(closeWindow.Left-captionWidth,edge,captionWidth,caption-edge);
+        minimize.SetBounds(maximize.Left-captionWidth,edge,captionWidth,caption-edge);
+        maximize.SetRestore(fullScreen||WindowState==FormWindowState.Maximized);
+        more.Left=Math.Min(Px(232),minimize.Left-more.Width-Px(8));
+
+        int viewWidth=ClientSize.Width-edge*2,viewHeight=ClientSize.Height-caption-edge;
+        bool columns=viewWidth>=Px(648);
+        bool scroll=viewHeight<Px(columns?684:1006);
+        if(scroll&&viewWidth-Px(20)<Px(648))columns=false;
+        int bodyHeight=Px(columns?684:1006);
+        int available=viewWidth-(scroll?Px(20):0);
+        int width=Math.Min(available,Px(860));
+        int margin=Px(22),padding=Px(20),gutter=Px(16);
+        int cardWidth=width-margin*2;
+        int y=Px(86),statusHeight=Px(columns?184:226);
+
+        content.SuspendLayout();body.SuspendLayout();
+        try {
+            content.SetBounds(edge,caption,viewWidth,viewHeight);
+            content.AutoScroll=true;
+            content.AutoScrollMinSize=new Size(0,bodyHeight);
+            body.SetBounds((available-width)/2,content.AutoScrollPosition.Y,width,bodyHeight);
+            logo.Left=margin;
+            brandTitle.Left=margin+Px(70);brandTitle.Width=cardWidth-Px(72);
+            brandSubtitle.Left=margin+Px(72);brandSubtitle.Width=cardWidth-Px(76);
+            statusCard.SetBounds(margin,y,cardWidth,statusHeight);
+            title.Width=cardWidth-Px(62);title.Height=Px(columns?30:44);
+            description.Top=Px(columns?58:70);description.Width=cardWidth-padding*2;
+            description.Height=Px(columns?40:54);
+            metadata.Top=Px(columns?102:128);metadata.Width=description.Width;metadata.Height=Px(columns?22:34);
+            int actions=Px(columns?136:174),buttonWidth=(cardWidth-padding*2-Px(12))/2;
+            enable.SetBounds(padding,actions,buttonWidth,Px(32));
+            restore.SetBounds(enable.Right+Px(12),actions,cardWidth-padding-enable.Right-Px(12),Px(32));
+
+            y=statusCard.Bottom+gutter;
+            int firstWidth=columns?(cardWidth-gutter-Px(8))/2:cardWidth;
+            looksCard.SetBounds(margin,y,firstWidth,Px(264));
+            settingsCard.SetBounds(columns?looksCard.Right+gutter:margin,
+                columns?y:looksCard.Bottom+gutter,columns?cardWidth-gutter-firstWidth:cardWidth,Px(264));
+            ReflowLooks(padding);
+            ReflowSettings(padding);
+            y=settingsCard.Bottom+gutter;
+            bindingCard.SetBounds(margin,y,cardWidth,Px(48));
+            follow.Width=Math.Min(Px(228),cardWidth-Px(155));
+            follow.Left=cardWidth-padding-follow.Width;
+            y=bindingCard.Bottom+Px(24);
+            hideButton.Location=new Point(width-margin-hideButton.Width,y);
+            exitButton.Location=new Point(hideButton.Left-Px(12)-exitButton.Width,y);
+        } finally {
+            body.ResumeLayout(true);
+            content.ResumeLayout(true);
+        }
+        Invalidate(new Rectangle(0,0,ClientSize.Width,caption));
+    }
+
+    private void ReflowLooks(int padding) {
+        int inner=looksCard.Width-2*padding,gap=Px(6);
+        int themeWidth=(inner-gap*2)/3;
+        themeSystem.Width=themeLight.Width=themeWidth;
+        themeLight.Left=themeSystem.Right+gap;themeDark.Left=themeLight.Right+gap;
+        themeDark.Width=looksCard.Width-padding-themeDark.Left;
+        sizeSlider.Width=inner;appearance.Width=inner;
+        resetSize.Left=looksCard.Width-padding-resetSize.Width;
+        sizeValue.Left=resetSize.Left-Px(11)-sizeValue.Width;
+        sizeMaximum.Left=looksCard.Width-padding-sizeMaximum.Width;
+    }
+
+    private void ReflowSettings(int padding) {
+        int inner=settingsCard.Width-2*padding;
+        fps60.Left=settingsCard.Width-padding-fps60.Width;
+        fps30.Left=fps60.Left-Px(10)-fps30.Width;
+        dragCompatibility.Width=earlyAvoidance.Width=dragHint.Width=inner;
+        avoidPress.Width=(inner-Px(8))*5/8;
+        avoidHover.Left=avoidPress.Right+Px(8);
+        avoidHover.Width=settingsCard.Width-padding-avoidHover.Left;
+    }
+
     protected override void WndProc(ref Message message) {
+        if(message.Msg==0x0083){message.Result=IntPtr.Zero;return;} // WM_NCCALCSIZE, custom client border
+        if(message.Msg==0x00a3&&message.WParam==(IntPtr)2&&!fullScreen){ToggleMaximize();return;} // WM_NCLBUTTONDBLCLK
+        if(message.Msg==0x0112&&(message.WParam.ToInt64()&0xfff0)==0xf120&&WindowState==FormWindowState.Maximized){
+            RestoreNormalWindow();return; // SC_RESTORE from the Windows system menu
+        }
         if(message.Msg==0x0084&&content!=null){ // WM_NCHITTEST
             long point=message.LParam.ToInt64();
             var client=PointToClient(new Point(unchecked((short)point),unchecked((short)(point>>16))));
             if(ClientRectangle.Contains(client)){
-                bool drag=client.Y<content.Top&&!more.Bounds.Contains(client)&&!minimize.Bounds.Contains(client)&&!closeWindow.Bounds.Contains(client);
-                message.Result=(IntPtr)(drag?2:1);return; // HTCAPTION or HTCLIENT
+                int hit=ResizeHit(client);
+                bool drag=!fullScreen&&client.Y<content.Top&&!more.Bounds.Contains(client)&&
+                    !minimize.Bounds.Contains(client)&&!maximize.Bounds.Contains(client)&&!closeWindow.Bounds.Contains(client);
+                message.Result=(IntPtr)(hit==1&&drag?2:hit);return;
             }
         }
         base.WndProc(ref message);
@@ -461,13 +685,14 @@ internal sealed class Dashboard : AppForm {
 
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);if(content==null)return;
-        float scale=DeviceDpi/96f;
         int height=content.Top;
         using(var brush=new SolidBrush(Palette.Chrome))e.Graphics.FillRectangle(brush,0,0,ClientSize.Width,height);
         using(var pen=new Pen(Palette.Line))e.Graphics.DrawLine(pen,0,height-1,ClientSize.Width,height-1);
-        const TextFormatFlags flags=TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding;
-        TextRenderer.DrawText(e.Graphics,Text,captionTitle,new Rectangle((int)Math.Round(20*scale),0,(int)Math.Round(132*scale),height),Palette.Ink,flags);
-        TextRenderer.DrawText(e.Graphics,"v"+Program.Version,captionVersion,new Rectangle((int)Math.Round(159*scale),0,(int)Math.Round(65*scale),height),Palette.Muted,flags);
+        const TextFormatFlags flags=TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis;
+        bool showVersion=more.Left>=Px(232);
+        int titleWidth=showVersion?Px(132):Math.Max(0,more.Left-Px(30));
+        TextRenderer.DrawText(e.Graphics,Text,captionTitle,new Rectangle(Px(20),0,titleWidth,height),Palette.Ink,flags);
+        if(showVersion)TextRenderer.DrawText(e.Graphics,"v"+Program.Version,captionVersion,new Rectangle(Px(159),0,Px(65),height),Palette.Muted,flags);
     }
 
     private void ShowPetSize(int percent) {sizeValue.Text=percent+"%";}

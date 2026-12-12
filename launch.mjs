@@ -128,34 +128,36 @@ export async function openCodexOnly({discover=discoverCodex,launch=launchOfficia
   return {status:'started',...await launch(found)};
 }
 
-// Use the app's own open-state query before its toggle action. This only sends
-// UI messages defined in the local client; it never reads the chat DOM.
-export async function requestPetWindow(port){
-  const targets=await listTargets(port);
-  const main=targets.find(target=>{
-    if(target.type!=='page'||isNativePetTarget(target))return false;
+// Wait for the app's open-state reply before requesting that it open the pet.
+export async function requestPetWindow(port,{targets,canOpen=()=>true}={}){
+  const main=(targets??await listTargets(port)).find(target=>{
+    if(target.type!=='page'||!target.webSocketDebuggerUrl||isNativePetTarget(target))return false;
     try{const url=new URL(target.url);return url.protocol==='app:'&&url.hostname==='-'&&url.pathname==='/index.html'&&!url.searchParams.has('initialRoute');}catch{return false;}
   });
   if(!main)return {requested:false,reason:'main-window-not-ready'};
-  const connection=await CdpConnection.connect(main.webSocketDebuggerUrl);
-  try{return await connection.evaluate(`(async()=>{
-    const bridge=globalThis.electronBridge;
-    if(typeof bridge?.sendMessageFromView!=='function')return {requested:false,reason:'bridge-not-ready'};
-    let handler,timer;
-    const openState=new Promise(resolve=>{
-      handler=event=>{if(event.data?.type==='avatar-overlay-open-state-changed'&&typeof event.data.isOpen==='boolean')resolve(event.data.isOpen);};
-      window.addEventListener('message',handler);
-      timer=setTimeout(()=>resolve(null),2000);
-    });
-    try{
-      await bridge.sendMessageFromView({type:'avatar-overlay-open-state-request'});
-      const isOpen=await openState;
-      if(isOpen===null)return {requested:false,reason:'open-state-unavailable'};
-      if(isOpen)return {requested:false,alreadyOpen:true};
-      await bridge.sendMessageFromView({type:'avatar-overlay-open'});
-      return {requested:true};
-    }finally{clearTimeout(timer);window.removeEventListener('message',handler);}
-  })()`);}finally{connection.close();}
+  const connection=await CdpConnection.connect(main.webSocketDebuggerUrl).catch(()=>null);
+  if(!connection)return {requested:false,reason:'main-window-not-ready'};
+  try{
+    const state=await connection.evaluate(`(async()=>{
+      const bridge=globalThis.electronBridge;
+      if(typeof bridge?.sendMessageFromView!=='function')return {reason:'bridge-not-ready'};
+      let handler,timer;
+      const openState=new Promise(resolve=>{
+        handler=event=>{if(event.data?.type==='avatar-overlay-open-state-changed'&&typeof event.data.isOpen==='boolean')resolve(event.data.isOpen);};
+        window.addEventListener('message',handler);
+        timer=setTimeout(()=>resolve(null),2000);
+      });
+      try{
+        await bridge.sendMessageFromView({type:'avatar-overlay-open-state-request'});
+        return {isOpen:await openState};
+      }finally{clearTimeout(timer);window.removeEventListener('message',handler);}
+    })()`);
+    if(state?.isOpen===true)return {requested:false,alreadyOpen:true};
+    if(state?.isOpen!==false)return {requested:false,reason:state?.reason??'open-state-unavailable'};
+    if(!canOpen())return {requested:false,reason:'request-deferred'};
+    await connection.evaluate(`(async()=>{await globalThis.electronBridge.sendMessageFromView({type:'avatar-overlay-open'});})()`);
+    return {requested:true};
+  }finally{connection.close();}
 }
 
 function processStillAlive(pid){try{process.kill(pid,0);return true;}catch(error){return error.code!=='ESRCH';}}
@@ -200,18 +202,25 @@ export async function start({port:requestedPort,fps=60,petId=defaultPetId,waitFo
       writeState(state);log('Connected process='+appPid+'; port='+port+'; launch='+(connectionInfo.launchMethod??'existing-process')+'; petId='+petId+'; fps='+fps);
       const targetsState=new Map();
       const startupRetry=openPet?createPetStartupRetry():null;
+      const canOpenPet=()=>{
+        const guard=compatibility.status();
+        return !shouldStop()&&!guard.temporarilyHidden&&!(guard.enabled&&guard.moving);
+      };
       let unreachable=0,hadVisiblePet=false;
       const begin=Date.now();
       try{
         while(!shouldStop()){
           if(appPid&&!processStillAlive(appPid)){log('Codex exited; watching for its next launch.');break;}
-          if(reconnectRequested){targetsState.clear();reconnectRequested=false;startupRetry?.reset(0);}
+          if(reconnectRequested){targetsState.clear();reconnectRequested=false;startupRetry?.reset();}
           const preferences=readPreferences(),{petSize}=readSettings();state.earlyAvoidance=preferences.earlyAvoidance;state.avoidanceTrigger=preferences.avoidanceTrigger;
           if(compatibility.status().enabled!==preferences.dragCompatibility)void compatibility.setEnabled(preferences.dragCompatibility);
           if(compatibility.status().temporarilyHidden||compatibility.status().enabled&&compatibility.status().moving){state.dragCompatibility=compatibility.status();state.updatedAt=new Date().toISOString();writeState(state);await sleep(100);continue;}
-          let targets;
-          try{targets=(await listTargets(port)).filter(isNativePetTarget);unreachable=0;}
-          catch(error){
+          let allTargets,targets;
+          try{
+            allTargets=await listTargets(port);
+            targets=allTargets.filter(isNativePetTarget);
+            unreachable=0;
+          }catch(error){
             unreachable++;
             if(unreachable>=3){state.status='reconnecting';state.updatedAt=new Date().toISOString();writeState(state);}
             if(Date.now()-begin>20000&&unreachable>8){log('Codex connection closed; rediscovering the current process.');break;}
@@ -264,11 +273,12 @@ export async function start({port:requestedPort,fps=60,petId=defaultPetId,waitFo
             state.updatedAt=new Date().toISOString();
             writeState(state);
           }
-          const guard=compatibility.status();
-          if(!shouldStop()&&!guard.temporarilyHidden&&!(guard.enabled&&guard.moving)&&startupRetry?.shouldRequest(visible?.observedAt??null)){
+          if(startupRetry&&canOpenPet()){
             try{
-              const result=await requestPetWindow(port);
-              if(result.requested)log('Requested that Codex show the pet window.');
+              const result=await startupRetry.tryRequest(visible?.observedAt??null,()=>requestPetWindow(port,{
+                targets:allTargets,canOpen:()=>canOpenPet()&&startupRetry.isActive()
+              }));
+              if(result?.requested)log('Requested that Codex show the pet window.');
             }catch(error){log(`Native pet visibility request failed: ${error.message.slice(0,200)}`);}
           }
           await sleep(700);

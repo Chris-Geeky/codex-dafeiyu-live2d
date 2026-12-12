@@ -12,20 +12,27 @@ using Microsoft.Web.WebView2.WinForms;
 
 internal sealed class AppearanceWebDialog : AppForm {
     private WebView2 web;
+    private Control surface;
     private Process server;
     private string origin;
     private bool ready,working,disposed;
     private readonly bool liveTest;
     private readonly Dictionary<string,object> initial;
     internal bool Ready { get { return ready; } }
+    protected override bool ResizableClient {get{return true;}}
+    protected override Size MinimumDesignSize {get{return new Size(500,430);}}
+    protected override void ReflowClient() {
+        if(surface!=null)surface.Bounds=ClientRectangle;
+    }
     internal static bool IsAvailable() { try { return !String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()); } catch { return false; } }
     internal AppearanceWebDialog(Dictionary<string,object> selection,bool test=false) {
         liveTest=test;initial=selection;SuspendLayout();AutoScaleMode=AutoScaleMode.None;Font=Palette.Font(10);
         BackColor=Palette.Background;ClientSize=new Size(980,780);Text="表情与装扮 · 大肥鱼";Icon=Program.AppIcon;
-        FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
+        FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;MinimizeBox=false;StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
         if(Program.IsPreview&&!liveTest) {
-            using(var stream=typeof(Program).Assembly.GetManifestResourceStream("Dafeiyu.AppearancePreview"))using(var image=Image.FromStream(stream))Controls.Add(new PictureBox { Image=new Bitmap(image),Bounds=new Rectangle(0,0,980,780),SizeMode=PictureBoxSizeMode.StretchImage });
-        } else { web=new WebView2 { Bounds=new Rectangle(0,0,980,780),DefaultBackgroundColor=Palette.Background };Controls.Add(web);Shown+=delegate { Initialize(); }; }
+            using(var stream=typeof(Program).Assembly.GetManifestResourceStream("Dafeiyu.AppearancePreview"))using(var image=Image.FromStream(stream))surface=new PictureBox { Image=new Bitmap(image),Bounds=new Rectangle(0,0,980,780),SizeMode=PictureBoxSizeMode.StretchImage };
+        } else { web=new WebView2 { Bounds=new Rectangle(0,0,980,780),DefaultBackgroundColor=Palette.Background };surface=web;Shown+=delegate { Initialize(); }; }
+        Controls.Add(surface);
         FormClosing+=delegate(object sender,FormClosingEventArgs e) { if(working)e.Cancel=true; };FinishLayout();
     }
     private async void Initialize() {

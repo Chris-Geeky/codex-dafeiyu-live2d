@@ -191,21 +191,29 @@ internal static class Program {
         File.WriteAllText(temp,value+"\n",new UTF8Encoding(false));
         if(File.Exists(file))File.Replace(temp,file,null);else File.Move(temp,file);
     }
-    internal static Point? ReadPanelPosition() {
+    private static Point? ReadPanelPair(string name) {
         try {
-            var values=File.ReadAllText(Path.Combine(Data,"panel-position.txt")).Trim().Split(',');
+            var values=File.ReadAllText(Path.Combine(Data,name)).Trim().Split(',');
             int x,y;
             if(values.Length==2&&Int32.TryParse(values[0],out x)&&Int32.TryParse(values[1],out y)&&
                 Math.Abs((long)x)<=1000000&&Math.Abs((long)y)<=1000000)return new Point(x,y);
         } catch(IOException) {} catch(UnauthorizedAccessException) {}
         return null;
     }
-    internal static void WritePanelPosition(Point position) {
+    private static void WritePanelPair(string name,Point position) {
         Directory.CreateDirectory(Data);
-        var file=Path.Combine(Data,"panel-position.txt");var temp=file+".tmp";
+        var file=Path.Combine(Data,name);var temp=file+".tmp";
         File.WriteAllText(temp,String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0},{1}\n",position.X,position.Y),new UTF8Encoding(false));
         if(File.Exists(file))File.Replace(temp,file,null);else File.Move(temp,file);
     }
+    internal static Point? ReadPanelPosition() {return ReadPanelPair("panel-position.txt");}
+    internal static void WritePanelPosition(Point position) {WritePanelPair("panel-position.txt",position);}
+    internal static Size? ReadPanelSize() {
+        var pair=ReadPanelPair("panel-size.txt");
+        if(!pair.HasValue||pair.Value.X<280||pair.Value.Y<260||pair.Value.X>4096||pair.Value.Y>4096)return null;
+        return new Size(pair.Value.X,pair.Value.Y);
+    }
+    internal static void WritePanelSize(Size size) {WritePanelPair("panel-size.txt",new Point(size.Width,size.Height));}
     internal static Point ConstrainPanelPosition(Point position,Size size,Rectangle work) {
         return new Point(Math.Max(work.Left,Math.Min(position.X,work.Right-Math.Min(size.Width,work.Width))),
             Math.Max(work.Top,Math.Min(position.Y,work.Bottom-Math.Min(size.Height,work.Height))));
@@ -266,6 +274,7 @@ internal sealed class PetContext : ApplicationContext {
     private int fps=60,petSize=100;
     private int? pendingPetSize;
     private Point? savedPanelPosition;
+    private Size? savedPanelSize;
     private bool automatic=true;
     private bool appearanceOpen;
     private string restoreNotice="";
@@ -278,6 +287,8 @@ internal sealed class PetContext : ApplicationContext {
         dragGuard=new NativeDragGuard(delegate(bool moving) {if(controller!=null&&!controller.HasExited){controller.StandardInput.WriteLine("{\"type\":\"window-drag\",\"moving\":"+(moving?"true":"false")+",\"nativeFastHideCount\":"+dragGuard.FastHideCount+"}");controller.StandardInput.Flush();}});
         MainForm=panel;ReadSettings();panel.CloseBehavior=Program.ReadCloseBehavior();
         savedPanelPosition=Program.ReadPanelPosition();
+        savedPanelSize=Program.ReadPanelSize();
+        panel.UseInitialWindowSize(savedPanelSize);
         if(savedPanelPosition.HasValue){panel.StartPosition=FormStartPosition.Manual;panel.Location=savedPanelPosition.Value;}
         panel.PositionSettled=RememberPanelPosition;
         panel.EnableRequested=StartPet;panel.RestoreRequested=RestorePet;panel.FollowRequested=delegate { Reconfigure("--pet-id auto"); };
@@ -307,18 +318,22 @@ internal sealed class PetContext : ApplicationContext {
         timer.Interval=1500;timer.Tick+=delegate { Poll(); };timer.Start();Render();panel.Show();
     }
     private void KeepPanelVisible() {
-        if(panel.WindowState!=FormWindowState.Normal)return;
+        if(panel.FullScreen||panel.WindowState!=FormWindowState.Normal)return;
         Point location=Program.ConstrainPanelPosition(panel.Location,panel.Size,Screen.FromRectangle(panel.Bounds).WorkingArea);
         if(location!=panel.Location)panel.Location=location;
     }
     private void RememberPanelPosition() {
-        if(panel.IsDisposed||!panel.Visible||panel.WindowState!=FormWindowState.Normal||savedPanelPosition==panel.Location)return;
-        try {Program.WritePanelPosition(panel.Location);savedPanelPosition=panel.Location;}
+        if(panel.IsDisposed||!panel.Visible||panel.FullScreen||panel.WindowState!=FormWindowState.Normal)return;
+        Size size=panel.LogicalWindowSize;
+        try {
+            if(savedPanelPosition!=panel.Location){Program.WritePanelPosition(panel.Location);savedPanelPosition=panel.Location;}
+            if(savedPanelSize!=size){Program.WritePanelSize(size);savedPanelSize=size;}
+        }
         catch(IOException error) {Program.UiLog(error.Message);}
         catch(UnauthorizedAccessException error) {Program.UiLog(error.Message);}
     }
     private void HidePanel(){RememberPanelPosition();panel.Hide();}
-    private void ShowPanel() { if(!panel.Visible)panel.Show();if(panel.WindowState==FormWindowState.Minimized)panel.WindowState=FormWindowState.Normal;KeepPanelVisible();panel.BringToFront();panel.Activate(); }
+    private void ShowPanel() { if(!panel.Visible)panel.Show();if(panel.WindowState==FormWindowState.Minimized)panel.RestoreNormalWindow();KeepPanelVisible();panel.BringToFront();panel.Activate(); }
     private void OpenAppearance() {
         if(busy||closing||appearanceOpen)return;appearanceOpen=true;
         try { ShowPanel();var state=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Program.Run("appearance.mjs","get"));var selection=(Dictionary<string,object>)state["selection"];using(Form dialog=AppearanceWebDialog.IsAvailable()?(Form)new AppearanceWebDialog(selection):new AppearanceDialog(selection))dialog.ShowDialog(panel); }

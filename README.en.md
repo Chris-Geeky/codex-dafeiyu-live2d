@@ -20,6 +20,8 @@ On the Microsoft Store build, v0.5.16 uses the registered Windows ChatGPT entry 
 
 ## Make it yours
 
+Drag the assistant window edges to resize. Maximize from the title bar, or use F11 for full screen and Esc to leave it. The Expressions & outfits window also supports resize and maximize.
+
 - Switch between 30 and 60 FPS targets and adjust the pet size from 60% to 130%.
 - Use **Expressions & outfits…** to preview 20 expressions, outfits, accessories, and effects. Changes in the preview are only saved when you choose **Apply**.
 - Choose a light, dark, or system theme. The interface supports English, Simplified Chinese, and a system language setting.

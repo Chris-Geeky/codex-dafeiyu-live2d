@@ -5,8 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import {spawn} from 'node:child_process';
+import {runInNewContext} from 'node:vm';
+import {CdpConnection} from '../cdp.mjs';
 import {createPetStartupRetry,selectCodex,acquireCodex,superviseCodex} from '../codex-lifecycle.mjs';
-import {launchOfficialCodex,openCodexOnly,registeredCodexProcessVersion} from '../launch.mjs';
+import {launchOfficialCodex,openCodexOnly,registeredCodexProcessVersion,requestPetWindow} from '../launch.mjs';
 const installed=running=>({executable:'official-codex.exe',packageVersion:'fixture',running});
 const app=(pid,port=null)=>({pid,port});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -37,29 +39,118 @@ test('a disabled registered entry falls back once without changing the selected 
   assert.deepEqual(result,{appPid:101,port:61231,launchMethod:'direct-executable'});
 });
 
-test('startup retries when Codex opens the pet briefly and then hides it',()=>{
+function mockNativeMainPage(t){
+  const target={type:'page',url:'app://-/index.html',webSocketDebuggerUrl:'ws://127.0.0.1:1/devtools/page/main'};
+  const window=new EventTarget();
+  let queryTimeout;
+  const page={window,setTimeout(callback){queryTimeout=callback;return 1;},clearTimeout(){queryTimeout=null;}};
+  const connect=t.mock.method(CdpConnection,'connect',async url=>{
+    assert.equal(url,target.webSocketDebuggerUrl);
+    return {evaluate:expression=>runInNewContext(expression,page),close(){}};
+  });
+  return {
+    target,connect,
+    enableBridge(sendMessageFromView){page.electronBridge={sendMessageFromView};},
+    respond(isOpen){window.dispatchEvent(new MessageEvent('message',{data:{type:'avatar-overlay-open-state-changed',isOpen}}));},
+    expireQuery(){queryTimeout();}
+  };
+}
+
+test('startup uses the first ready main page poll and waits for a confirmed closed state',async t=>{
+  const native=mockNativeMainPage(t);
   let now=0;
   const startup=createPetStartupRetry({now:()=>now});
-  now=9000;assert.equal(startup.shouldRequest(null),false);
-  now=10000;assert.equal(startup.shouldRequest(null),true);
-  now=11000;assert.equal(startup.shouldRequest(now),false);
-  now=14000;assert.equal(startup.shouldRequest(null),false);
-  now=15000;assert.equal(startup.shouldRequest(null),true);
-  now=16000;assert.equal(startup.shouldRequest(now),false);
-  now=23000;assert.equal(startup.shouldRequest(16000),false);
-  // A cached visible sample cannot finish verification.
-  assert.equal(startup.shouldRequest(null),true);
+  let targets=[
+    {...native.target,url:'about:blank'},
+    {...native.target,type:'service_worker'},
+    {...native.target,url:'app://-/index.html?initialRoute=%2Favatar-overlay'},
+    {...native.target,url:'app://-/index.html?initialRoute=%2Fother'},
+    {type:'page',url:'app://-/index.html'}
+  ];
+  const poll=()=>startup.tryRequest(null,()=>requestPetWindow(0,{targets}));
+  for(const pollAt of [0,700]){
+    now=pollAt;
+    assert.deepEqual(await poll(),{requested:false,reason:'main-window-not-ready'});
+  }
+  assert.equal(native.connect.mock.callCount(),0);
+  now=1400;
+  targets=[...targets,native.target];
+  native.connect.mock.mockImplementationOnce(async()=>{throw new Error('CDP target closed');});
+  assert.deepEqual(await poll(),{requested:false,reason:'main-window-not-ready'});
+
+  now=2100;
+  assert.deepEqual(await poll(),{requested:false,reason:'bridge-not-ready'});
+
+  now=2800;
+  const messages=[];
+  let querySent;
+  const queried=new Promise(resolve=>{querySent=resolve;});
+  native.enableBridge(({type})=>{
+    messages.push({at:now,type});
+    if(type==='avatar-overlay-open-state-request')querySent(true);
+  });
+  const pending=poll();
+  assert.equal(await Promise.race([queried,pending.then(()=>false)]),true);
+  assert.deepEqual(messages,[{at:2800,type:'avatar-overlay-open-state-request'}]);
+  now=2950;
+  native.respond(false);
+  assert.deepEqual(await pending,{requested:true});
+  assert.deepEqual(messages,[
+    {at:2800,type:'avatar-overlay-open-state-request'},
+    {at:2950,type:'avatar-overlay-open'}
+  ]);
+  assert.equal(native.connect.mock.callCount(),3);
 });
 
-test('a later manual hide stays hidden and Show pet starts a new bounded attempt',()=>{
+test('unanswered startup queries use the retry interval and late replies respect drag and expiry',async t=>{
+  const native=mockNativeMainPage(t);
+  let now=0,dragging=false;
+  const startup=createPetStartupRetry({now:()=>now});
+  const poll=()=>startup.tryRequest(null,()=>requestPetWindow(0,{targets:[native.target],canOpen:()=>!dragging&&startup.isActive()}));
+  const messages=[];
+  let reply=()=>{native.respond('false');now+=2000;native.expireQuery();};
+  native.enableBridge(({type})=>{
+    messages.push(type);
+    if(type==='avatar-overlay-open-state-request')reply();
+  });
+  assert.deepEqual(await poll(),{requested:false,reason:'open-state-unavailable'});
+  now=4999;assert.equal(await poll(),undefined);
+  now=5000;reply=()=>native.respond(true);
+  assert.deepEqual(await poll(),{requested:false,alreadyOpen:true});
+  now=10000;reply=()=>{dragging=true;native.respond(false);};
+  assert.deepEqual(await poll(),{requested:false,reason:'request-deferred'});
+  now=59900;dragging=false;reply=()=>{now=60000;native.respond(false);};
+  assert.deepEqual(await poll(),{requested:false,reason:'request-deferred'});
+  assert.deepEqual(messages,Array(4).fill('avatar-overlay-open-state-request'));
+});
+
+test('startup retries when Codex opens the pet briefly and then hides it',async()=>{
   let now=0;
   const startup=createPetStartupRetry({now:()=>now});
-  now=3000;assert.equal(startup.shouldRequest(now),false);
-  now=10000;assert.equal(startup.shouldRequest(now),false);
-  now=12000;assert.equal(startup.shouldRequest(null),false);
-  startup.reset(0);
-  assert.equal(startup.shouldRequest(null),true);
-  now+=60000;assert.equal(startup.shouldRequest(null),false);
+  const opened={requested:true},request=()=>opened;
+  assert.equal(await startup.tryRequest(null,request),opened);
+  now=700;assert.equal(await startup.tryRequest(now,request),undefined);
+  now=3500;assert.equal(await startup.tryRequest(null,request),undefined);
+  now=4999;assert.equal(await startup.tryRequest(null,request),undefined);
+  now=5000;assert.equal(await startup.tryRequest(null,request),opened);
+  now=5700;assert.equal(await startup.tryRequest(now,request),undefined);
+  now=12000;assert.equal(await startup.tryRequest(5700,request),undefined);
+  // A cached visible sample cannot finish verification.
+  assert.equal(await startup.tryRequest(null,request),opened);
+});
+
+test('six seconds of fresh visibility preserve a later manual hide until Show pet',async()=>{
+  let now=0;
+  const startup=createPetStartupRetry({now:()=>now});
+  const opened={requested:true},request=()=>opened;
+  now=700;assert.equal(await startup.tryRequest(now,request),undefined);
+  now=6699;assert.equal(await startup.tryRequest(now,request),undefined);
+  assert.equal(startup.isActive(),true);
+  now=6700;assert.equal(await startup.tryRequest(now,request),undefined);
+  now=7700;assert.equal(await startup.tryRequest(null,request),undefined);
+  startup.reset();
+  assert.equal(await startup.tryRequest(null,request),opened);
+  now+=60000;assert.equal(await startup.tryRequest(null,request),undefined);
 });
 
 test('the Codex-only entry leaves a running app alone and supports connecting later',async()=>{

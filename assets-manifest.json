@@ -383,8 +383,8 @@
     },
     {
       "path": "assets/locale/en.tsv",
-      "bytes": 15564,
-      "sha256": "79e5894cb8c08fb3971605ae2df622696ee346f5f55ec7089f94cc0865b28c34"
+      "bytes": 15611,
+      "sha256": "5331e98321e513cdb389b819feb3e03e872ad893565f8a275aaec37765cdda89"
     }
   ],
   "runtime_build": {

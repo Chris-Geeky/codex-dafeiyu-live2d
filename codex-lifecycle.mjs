@@ -1,27 +1,33 @@
 // Process discovery and reconnection policy. Never closes an application.
 export function createPetStartupRetry({now=Date.now}={}) {
   let deadline,nextRequest,visibleSince;
-  function reset(initialDelay=10_000) {
+  function reset() {
     const start=now();
     deadline=start+60_000;
-    nextRequest=start+initialDelay;
+    nextRequest=start;
     visibleSince=null;
   }
   reset();
   return {
     reset,
-    shouldRequest(visibleAt) {
+    isActive(){return now()<deadline;},
+    async tryRequest(visibleAt,request) {
       const time=now();
-      if(time>=deadline)return false;
+      if(time>=deadline)return;
       if(visibleAt!==null) {
         visibleSince??=visibleAt;
         if(visibleAt-visibleSince>=6_000)deadline=time;
-        return false;
+        return;
       }
       visibleSince=null;
-      if(time<nextRequest)return false;
-      nextRequest=time+5_000;
-      return true;
+      if(time<nextRequest)return;
+      let result;
+      try{
+        result=await request();
+        return result;
+      }finally{
+        if(result?.reason!=='main-window-not-ready'&&result?.reason!=='bridge-not-ready')nextRequest=time+5_000;
+      }
     }
   };
 }
