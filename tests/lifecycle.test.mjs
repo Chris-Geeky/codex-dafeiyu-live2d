@@ -6,10 +6,36 @@ import path from 'node:path';
 import net from 'node:net';
 import {spawn} from 'node:child_process';
 import {createPetStartupRetry,selectCodex,acquireCodex,superviseCodex} from '../codex-lifecycle.mjs';
-import {openCodexOnly,registeredCodexProcessVersion} from '../launch.mjs';
+import {launchOfficialCodex,openCodexOnly,registeredCodexProcessVersion} from '../launch.mjs';
 const installed=running=>({executable:'official-codex.exe',packageVersion:'fixture',running});
 const app=(pid,port=null)=>({pid,port});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+test('the registered Windows entry launches Codex with its original pet connection flags',async()=>{
+  const alias='C:/WindowsApps/chatgpt-desktop.exe', executable='C:/Program Files/WindowsApps/ChatGPT.exe';
+  const attempts=[];
+  const result=await launchOfficialCodex({registeredEntry:alias,executable},{
+    reservePort:async()=>61230,
+    start:async(path,flags)=>{attempts.push({path,flags});return 100;}
+  });
+  assert.deepEqual(attempts,[{path:alias,flags:['--remote-debugging-address=127.0.0.1','--remote-debugging-port=61230']}]);
+  assert.deepEqual(result,{appPid:100,port:61230,launchMethod:'windows-app-alias'});
+});
+
+test('a disabled registered entry falls back once without changing the selected port',async()=>{
+  const alias='C:/WindowsApps/chatgpt-desktop.exe', executable='C:/Program Files/WindowsApps/ChatGPT.exe';
+  const attempts=[];
+  const result=await launchOfficialCodex({registeredEntry:alias,executable},{
+    reservePort:async()=>61231,
+    start:async(path,flags)=>{
+      attempts.push({path,port:flags[1]});
+      if(path===alias)throw new Error('Windows did not launch the alias');
+      return 101;
+    }
+  });
+  assert.deepEqual(attempts,[{path:alias,port:'--remote-debugging-port=61231'},{path:executable,port:'--remote-debugging-port=61231'}]);
+  assert.deepEqual(result,{appPid:101,port:61231,launchMethod:'direct-executable'});
+});
 
 test('startup retries when Codex opens the pet briefly and then hides it',()=>{
   let now=0;

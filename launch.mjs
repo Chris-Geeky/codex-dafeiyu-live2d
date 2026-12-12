@@ -22,13 +22,24 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export function discoverCodex() {
   const script=`$ErrorActionPreference='Stop'
 $pkg=Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1
+$registeredEntry=$null
+if ($pkg -and $pkg.PackageFamilyName -ieq 'OpenAI.Codex_2p2nqsd0c76g0') {
+  $localData=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+  if ($localData) {
+    $aliasPath=Join-Path $localData 'Microsoft/WindowsApps/chatgpt-desktop.exe'
+    $entry=Get-Item -LiteralPath $aliasPath -Force -ErrorAction SilentlyContinue
+    if ($entry -and !$entry.PSIsContainer -and $entry.Length -eq 0 -and ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      $registeredEntry=$entry.FullName
+    }
+  }
+}
 $apps=@(Get-CimInstance Win32_Process -Filter "Name = 'ChatGPT.exe' OR Name = 'Codex.exe'" |
   Where-Object { $_.CommandLine -notmatch '--type=' -and $_.CommandLine -notmatch 'live2d-codex-profiles' -and $_.ExecutablePath -match '(?i)[\\\\/]app[\\\\/](ChatGPT|Codex)\\.exe$' } |
   ForEach-Object {
     $m=[regex]::Match($_.CommandLine,'--remote-debugging-port(?:=|\\s+)(\\d+)')
     [pscustomobject]@{pid=$_.ProcessId;executable=$_.ExecutablePath;port=$(if($m.Success){[int]$m.Groups[1].Value}else{$null})}
   })
-[pscustomobject]@{packagePath=$pkg.InstallLocation;packageVersion=[string]$pkg.Version;packageFamily=$pkg.PackageFamilyName;running=$apps} | ConvertTo-Json -Depth 4 -Compress`;
+[pscustomobject]@{packagePath=$pkg.InstallLocation;packageVersion=[string]$pkg.Version;packageFamily=$pkg.PackageFamilyName;registeredEntry=$registeredEntry;running=$apps} | ConvertTo-Json -Depth 4 -Compress`;
   const raw=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true,timeout:15000});
   const found=JSON.parse(raw.replace(/^\uFEFF/,''));
   if(found.packagePath) {
@@ -57,7 +68,7 @@ export function registeredCodexProcessVersion(executable,packagePath,packageFami
 export function preflight() {
   const found=discoverCodex();
   if(selectCodex(found).kind==='needs-relaunch')return {ready:false,reason:'running-without-debug-port',message:'当前 Codex 未开启宠物接入通道。请完整退出一次，保持助手运行，由助手接续打开；无需手动再点 Codex。',found};
-  if(!found.executable||!fs.existsSync(found.executable))return {ready:false,reason:'codex-not-found',message:'未找到已安装的官方 Codex。',found};
+  if(!found.registeredEntry&&(!found.executable||!fs.existsSync(found.executable)))return {ready:false,reason:'codex-not-found',message:'未找到已安装的官方 Codex。',found};
   return {ready:true,found};
 }
 
@@ -81,11 +92,30 @@ function nativeEnvironment(){
   return env;
 }
 
-async function launchOfficialCodex(found){
-  const port=await freePort();
-  const child=spawn(found.executable,['--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port],{env:nativeEnvironment(),windowsHide:true,detached:true,stdio:'ignore'});
-  await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});child.unref();
-  return {appPid:child.pid,port};
+async function spawnCodexEntry(executable,args){
+  const child=spawn(executable,args,{env:nativeEnvironment(),windowsHide:true,detached:true,stdio:'ignore'});
+  await new Promise((resolve,reject)=>{
+    child.once('spawn',resolve);
+    child.once('error',reject);
+  });
+  child.unref();
+  return child.pid;
+}
+
+export async function launchOfficialCodex(found,{reservePort=freePort,start=spawnCodexEntry}={}){
+  const port=await reservePort();
+  const args=['--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port];
+  if(found.registeredEntry){
+    try {
+      const appPid=await start(found.registeredEntry,args);
+      return {appPid,port,launchMethod:'windows-app-alias'};
+    } catch(error) {
+      // The alias can be switched off or invalidated between discovery and spawn.
+      // Fall back only if Windows did not create a process.
+      if(!found.executable)throw error;
+    }
+  }
+  return {appPid:await start(found.executable,args),port,launchMethod:'direct-executable'};
 }
 
 // A separate desktop entry prepares the app for a later opt-in. It does
@@ -167,7 +197,7 @@ export async function start({port:requestedPort,fps=60,petId=defaultPetId,waitFo
       const visibilityBridge=createVisibilityBridge(port);
       const compatibility=createDragCompatibility(visibilityBridge,{enabled:readPreferences().dragCompatibility,onChange:value=>{state.dragCompatibility=value;writeState(state);}});
       currentCompatibility=compatibility;state.dragCompatibility=compatibility.status();
-      writeState(state);log('Connected process='+appPid+'; port='+port+'; petId='+petId+'; fps='+fps);
+      writeState(state);log('Connected process='+appPid+'; port='+port+'; launch='+(connectionInfo.launchMethod??'existing-process')+'; petId='+petId+'; fps='+fps);
       const targetsState=new Map();
       const startupRetry=openPet?createPetStartupRetry():null;
       let unreachable=0,hadVisiblePet=false;

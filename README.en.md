@@ -16,6 +16,8 @@ Dafeiyu is an unofficial Windows companion for the Codex desktop app. It animate
 
 For everyday use, start Codex through `CodexDafeiyu.exe` or a shortcut to it. If the assistant is already running, opening it again or double-clicking its tray icon shows the panel. A separate shortcut to `CodexDafeiyu.exe --codex-only` can start Codex with the local connection enabled and leave the pet unchanged until you open the assistant. That shortcut cannot add the connection to an already running Codex session.
 
+On the Microsoft Store build, v0.5.16 uses the registered Windows ChatGPT entry when it is available so the desktop app can keep its package identity for updates. This takes effect on the next full launch. If the execution alias is unavailable, open ChatGPT from the Start menu to check for updates.
+
 ## Make it yours
 
 - Switch between 30 and 60 FPS targets and adjust the pet size from 60% to 130%.

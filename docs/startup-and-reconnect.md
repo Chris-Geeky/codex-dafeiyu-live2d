@@ -41,3 +41,5 @@ v0.5.4 将原来的“等待接续打开 Codex”改为“等待你完整退出 
 `node launch.mjs start --wait-for-exit --open-pet --watch-codex` 启用持续检测。没有 `--watch-codex` 时沿用单次连接会话；显式 `--port` 限定单个调试端口。Windows 便携助手默认使用监测模式。
 
 检测仅在助手启用期间运行，没有新增开机启动，也没有修改官方 Codex 图标或安装文件。仍为非官方适配，其他电脑及其他客户端版本需要验证。
+
+从 v0.5.16 起，助手打开微软商店版 Codex 时优先使用 Windows 注册的 ChatGPT 入口，让应用内更新器可以读取包身份。更新助手后，需要在下一次完整启动 Codex 时才生效。Windows 执行别名不可用时，助手会沿用原来的启动方式。此时可从 Windows 开始菜单打开 ChatGPT 检查更新。
