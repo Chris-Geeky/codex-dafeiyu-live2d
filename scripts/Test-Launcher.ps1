@@ -193,6 +193,19 @@ try {
     $petLooks = $petPanel.Controls.Find('DashboardLooks', $true)[0]
     $petSettings = $petPanel.Controls.Find('DashboardSettings', $true)[0]
     $petFooter = $petPanel.Controls.Find('HideToTray', $true)[0]
+    $petNormalFont = $petEnable.Font.SizeInPoints
+    $petNormalButtonHeight = $petEnable.Height
+    $petPanel.ClientSize = [Drawing.Size]::new([int][Math]::Round(1050 * $petScale), [int][Math]::Round(1000 * $petScale))
+    [Windows.Forms.Application]::DoEvents()
+    Test-PetCondition 'large_dashboard_scales_text_and_buttons_to_fit' (
+        $petEnable.Font.SizeInPoints -gt $petNormalFont -and
+        $petEnable.Height -gt $petNormalButtonHeight -and
+        $petLooks.Top -eq $petSettings.Top -and -not $petBody.VerticalScroll.Visible
+    )
+    $petPanel.Bounds = $petNormalBounds
+    Test-PetCondition 'restoring_normal_dashboard_restores_the_content_scale' (
+        $petEnable.Font.SizeInPoints -eq $petNormalFont -and $petEnable.Height -eq $petNormalButtonHeight
+    )
     $petPanel.ClientSize = [Drawing.Size]::new([int][Math]::Round(720 * $petScale), $petPanel.ClientSize.Height)
     [Windows.Forms.Application]::DoEvents()
     Test-PetCondition 'wide_dashboard_lays_out_the_cards_side_by_side' (

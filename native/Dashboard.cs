@@ -274,10 +274,12 @@ internal class AppForm : Form {
         internal float Points;
         internal FontStyle Style;
         internal string SourceText,SourceAccessibleName;
+        internal Font ScaledFont;
     }
     private readonly System.Collections.Generic.List<DesignControl> design=new System.Collections.Generic.List<DesignControl>();
     private Size designSize;
     private int layoutDpi=96;
+    private float contentScale=1;
     private string sourceWindowTitle;
     private bool ready,scaling;
     private Icon largeWindowIcon,smallWindowIcon;
@@ -290,6 +292,26 @@ internal class AppForm : Form {
     private Size? initialWindowSize;
     internal void UseInitialWindowSize(Size? value) {initialWindowSize=value;}
     protected int Px(int value) {return (int)Math.Round(value*layoutDpi/96f);}
+    protected int BodyPx(int value) {return (int)Math.Round(value*layoutDpi/96f*contentScale);}
+
+    protected void SetContentScale(Control body,float scale) {
+        if(contentScale==scale)return;
+        contentScale=scale;
+        foreach(var item in design)
+            if(body.Contains(item.Control))ApplyDesign(item,layoutDpi,scale);
+    }
+
+    private void ApplyDesign(DesignControl item,int dpi,float scale) {
+        float factor=dpi/96f*scale;
+        var bounds=item.Bounds;
+        item.Control.SetBounds((int)Math.Round(bounds.X*factor),(int)Math.Round(bounds.Y*factor),
+            (int)Math.Round(bounds.Width*factor),(int)Math.Round(bounds.Height*factor));
+        Font previous=item.ScaledFont;
+        item.ScaledFont=UsesCustomCaption?new Font(item.Family,item.Points*scale,item.Style,GraphicsUnit.Point):
+            new Font(item.Family,item.Points*dpi/72f*scale,item.Style,GraphicsUnit.Pixel);
+        item.Control.Font=item.ScaledFont;
+        if(previous!=null)previous.Dispose();
+    }
     internal Size LogicalWindowSize {
         get{
             Size size=UsesCustomCaption?Size:ClientSize;
@@ -297,7 +319,18 @@ internal class AppForm : Form {
         }
     }
     protected virtual void ReflowClient() {}
-    internal virtual void RefreshTheme() { Palette.Apply(this);if(IsHandleCreated) { int dark=Palette.Dark?1:0;try { DwmSetWindowAttribute(Handle,20,ref dark,4); } catch {} } }
+    internal virtual void RefreshTheme() {
+        Palette.Apply(this);
+        if(!IsHandleCreated)return;
+        int dark=Palette.Dark?1:0;
+        try {
+            DwmSetWindowAttribute(Handle,20,ref dark,4);
+            if(UsesCustomCaption){
+                int none=unchecked((int)0xfffffffe); // DWMWA_COLOR_NONE
+                DwmSetWindowAttribute(Handle,34,ref none,4); // DWMWA_BORDER_COLOR
+            }
+        } catch {}
+    }
     protected override bool ShowWithoutActivation { get { return Program.IsPreview; } }
     protected void FinishLayout() {
         AutoScaleMode=AutoScaleMode.None;designSize=UsesCustomCaption?Size:ClientSize;sourceWindowTitle=Text;SaveControls(this);ready=true;ResumeLayout(true);
@@ -369,12 +402,8 @@ internal class AppForm : Form {
                 ClientSize=new Size(Px(designSize.Width),height);
                 if(suggested.HasValue)Location=suggested.Value.Location;
             }
-            foreach(var item in design) {
-                var bounds=item.Bounds;
-                item.Control.SetBounds((int)Math.Round(bounds.X*factor),(int)Math.Round(bounds.Y*factor),(int)Math.Round(bounds.Width*factor),(int)Math.Round(bounds.Height*factor));
-                item.Control.Font=UsesCustomCaption?new Font(item.Family,item.Points,item.Style,GraphicsUnit.Point):
-                    new Font(item.Family,item.Points*dpi/72f,item.Style,GraphicsUnit.Pixel);
-            }
+            contentScale=1;
+            foreach(var item in design)ApplyDesign(item,dpi,1);
             if(ResizableClient)ReflowClient();
             else if(scrolling!=null){
                 int fullHeight=scrolling.Height;
@@ -389,7 +418,13 @@ internal class AppForm : Form {
             if(previousLarge!=null)previousLarge.Dispose();if(previousSmall!=null)previousSmall.Dispose();
         } finally { if(scrolling!=null)scrolling.ResumeLayout(true);ResumeLayout(true);scaling=false; }
     }
-    protected override void Dispose(bool disposing) { base.Dispose(disposing);if(disposing) { if(largeWindowIcon!=null)largeWindowIcon.Dispose();if(smallWindowIcon!=null)smallWindowIcon.Dispose(); } }
+    protected override void Dispose(bool disposing) {
+        base.Dispose(disposing);
+        if(!disposing)return;
+        if(largeWindowIcon!=null)largeWindowIcon.Dispose();
+        if(smallWindowIcon!=null)smallWindowIcon.Dispose();
+        foreach(var item in design)if(item.ScaledFont!=null)item.ScaledFont.Dispose();
+    }
 }
 
 internal sealed class Dashboard : AppForm {
@@ -592,48 +627,51 @@ internal sealed class Dashboard : AppForm {
         more.Left=Math.Min(Px(232),minimize.Left-more.Width-Px(8));
 
         int viewWidth=ClientSize.Width-edge*2,viewHeight=ClientSize.Height-caption-edge;
-        bool columns=viewWidth>=Px(648);
-        bool scroll=viewHeight<Px(columns?684:1006);
-        if(scroll&&viewWidth-Px(20)<Px(648))columns=false;
-        int bodyHeight=Px(columns?684:1006);
-        int available=viewWidth-(scroll?Px(20):0);
-        int width=Math.Min(available,Px(860));
-        int margin=Px(22),padding=Px(20),gutter=Px(16);
-        int cardWidth=width-margin*2;
-        int y=Px(86),statusHeight=Px(columns?184:226);
-
+        float fit=Math.Min(viewWidth/(float)Px(680),viewHeight/(float)Px(684));
+        float scale=Math.Max(1f,Math.Min(1.5f,(float)Math.Floor(fit*20)/20));
         content.SuspendLayout();body.SuspendLayout();
         try {
+            SetContentScale(body,scale);
+            bool columns=viewWidth>=BodyPx(648);
+            bool scroll=viewHeight<BodyPx(columns?684:1006);
+            if(scroll&&viewWidth-BodyPx(20)<BodyPx(648))columns=false;
+            int bodyHeight=BodyPx(columns?684:1006);
+            int available=viewWidth-(scroll?BodyPx(20):0);
+            int width=Math.Min(available,BodyPx(860));
+            int margin=BodyPx(22),padding=BodyPx(20),gutter=BodyPx(16);
+            int cardWidth=width-margin*2;
+            int y=BodyPx(86),statusHeight=BodyPx(columns?184:226);
+
             content.SetBounds(edge,caption,viewWidth,viewHeight);
             content.AutoScroll=true;
             content.AutoScrollMinSize=new Size(0,bodyHeight);
             body.SetBounds((available-width)/2,content.AutoScrollPosition.Y,width,bodyHeight);
             logo.Left=margin;
-            brandTitle.Left=margin+Px(70);brandTitle.Width=cardWidth-Px(72);
-            brandSubtitle.Left=margin+Px(72);brandSubtitle.Width=cardWidth-Px(76);
+            brandTitle.Left=margin+BodyPx(70);brandTitle.Width=cardWidth-BodyPx(72);
+            brandSubtitle.Left=margin+BodyPx(72);brandSubtitle.Width=cardWidth-BodyPx(76);
             statusCard.SetBounds(margin,y,cardWidth,statusHeight);
-            title.Width=cardWidth-Px(62);title.Height=Px(columns?30:44);
-            description.Top=Px(columns?58:70);description.Width=cardWidth-padding*2;
-            description.Height=Px(columns?40:54);
-            metadata.Top=Px(columns?102:128);metadata.Width=description.Width;metadata.Height=Px(columns?22:34);
-            int actions=Px(columns?136:174),buttonWidth=(cardWidth-padding*2-Px(12))/2;
-            enable.SetBounds(padding,actions,buttonWidth,Px(32));
-            restore.SetBounds(enable.Right+Px(12),actions,cardWidth-padding-enable.Right-Px(12),Px(32));
+            title.Width=cardWidth-BodyPx(62);title.Height=BodyPx(columns?30:44);
+            description.Top=BodyPx(columns?58:70);description.Width=cardWidth-padding*2;
+            description.Height=BodyPx(columns?40:54);
+            metadata.Top=BodyPx(columns?102:128);metadata.Width=description.Width;metadata.Height=BodyPx(columns?22:34);
+            int actions=BodyPx(columns?136:174),buttonWidth=(cardWidth-padding*2-BodyPx(12))/2;
+            enable.SetBounds(padding,actions,buttonWidth,BodyPx(32));
+            restore.SetBounds(enable.Right+BodyPx(12),actions,cardWidth-padding-enable.Right-BodyPx(12),BodyPx(32));
 
             y=statusCard.Bottom+gutter;
-            int firstWidth=columns?(cardWidth-gutter-Px(8))/2:cardWidth;
-            looksCard.SetBounds(margin,y,firstWidth,Px(264));
+            int firstWidth=columns?(cardWidth-gutter-BodyPx(8))/2:cardWidth;
+            looksCard.SetBounds(margin,y,firstWidth,BodyPx(264));
             settingsCard.SetBounds(columns?looksCard.Right+gutter:margin,
-                columns?y:looksCard.Bottom+gutter,columns?cardWidth-gutter-firstWidth:cardWidth,Px(264));
+                columns?y:looksCard.Bottom+gutter,columns?cardWidth-gutter-firstWidth:cardWidth,BodyPx(264));
             ReflowLooks(padding);
             ReflowSettings(padding);
             y=settingsCard.Bottom+gutter;
-            bindingCard.SetBounds(margin,y,cardWidth,Px(48));
-            follow.Width=Math.Min(Px(228),cardWidth-Px(155));
+            bindingCard.SetBounds(margin,y,cardWidth,BodyPx(48));
+            follow.Width=Math.Min(BodyPx(228),cardWidth-BodyPx(155));
             follow.Left=cardWidth-padding-follow.Width;
-            y=bindingCard.Bottom+Px(24);
+            y=bindingCard.Bottom+BodyPx(24);
             hideButton.Location=new Point(width-margin-hideButton.Width,y);
-            exitButton.Location=new Point(hideButton.Left-Px(12)-exitButton.Width,y);
+            exitButton.Location=new Point(hideButton.Left-BodyPx(12)-exitButton.Width,y);
         } finally {
             body.ResumeLayout(true);
             content.ResumeLayout(true);
@@ -642,29 +680,32 @@ internal sealed class Dashboard : AppForm {
     }
 
     private void ReflowLooks(int padding) {
-        int inner=looksCard.Width-2*padding,gap=Px(6);
+        int inner=looksCard.Width-2*padding,gap=BodyPx(6);
         int themeWidth=(inner-gap*2)/3;
         themeSystem.Width=themeLight.Width=themeWidth;
         themeLight.Left=themeSystem.Right+gap;themeDark.Left=themeLight.Right+gap;
         themeDark.Width=looksCard.Width-padding-themeDark.Left;
         sizeSlider.Width=inner;appearance.Width=inner;
         resetSize.Left=looksCard.Width-padding-resetSize.Width;
-        sizeValue.Left=resetSize.Left-Px(11)-sizeValue.Width;
+        sizeValue.Left=resetSize.Left-BodyPx(11)-sizeValue.Width;
         sizeMaximum.Left=looksCard.Width-padding-sizeMaximum.Width;
     }
 
     private void ReflowSettings(int padding) {
         int inner=settingsCard.Width-2*padding;
         fps60.Left=settingsCard.Width-padding-fps60.Width;
-        fps30.Left=fps60.Left-Px(10)-fps30.Width;
+        fps30.Left=fps60.Left-BodyPx(10)-fps30.Width;
         dragCompatibility.Width=earlyAvoidance.Width=dragHint.Width=inner;
-        avoidPress.Width=(inner-Px(8))*5/8;
-        avoidHover.Left=avoidPress.Right+Px(8);
+        avoidPress.Width=(inner-BodyPx(8))*5/8;
+        avoidHover.Left=avoidPress.Right+BodyPx(8);
         avoidHover.Width=settingsCard.Width-padding-avoidHover.Left;
     }
 
     protected override void WndProc(ref Message message) {
         if(message.Msg==0x0083){message.Result=IntPtr.Zero;return;} // WM_NCCALCSIZE, custom client border
+        if(message.Msg==0x0085){message.Result=IntPtr.Zero;return;} // WM_NCPAINT, the client owns the frame
+        if(message.Msg==0x0086&&WindowState!=FormWindowState.Minimized)
+            message.LParam=(IntPtr)(-1); // WM_NCACTIVATE, keep activation without repainting the system frame
         if(message.Msg==0x00a3&&message.WParam==(IntPtr)2&&!fullScreen){ToggleMaximize();return;} // WM_NCLBUTTONDBLCLK
         if(message.Msg==0x0112&&(message.WParam.ToInt64()&0xfff0)==0xf120&&WindowState==FormWindowState.Maximized){
             RestoreNormalWindow();return; // SC_RESTORE from the Windows system menu
